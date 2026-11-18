@@ -9,16 +9,19 @@ package store
 import "sync"
 
 type Item struct {
-	Key      string
-	Value    []byte
-	Flags    uint32
-	Exp      int64  // absolute unix seconds; 0 = never
-	CAS      uint64 //compare and swap token . incremented on every mutation. drives gets/cas and the stale set protection
-	RefCount int32  //the LRU walk skips any item with RefCount>0
-	Stale    bool
+	Key       string
+	Value     []byte
+	Flags     uint32
+	Exp       int64  // absolute unix seconds; 0 = never
+	CAS       uint64 //compare and swap token . incremented on every mutation. drives gets/cas and the stale set protection
+	RefCount  int32  //the LRU walk skips any item with RefCount>0
+	Stale     bool
+	LastTouch int64 // unix seconds of last get/set; drives slab reassignment
 
 	Lock sync.Mutex // guards Value and CAS for incr/decr atomicity
 }
+
+func (it *Item) Touch(now int64) { it.LastTouch = now }
 
 // reports whether the item is past its expiry at time.Now()
 func (it *Item) Expired(now int64) bool {
