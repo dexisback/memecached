@@ -1,3 +1,8 @@
+// ⚠️⚠️⚠️⚠️⚠️TODO(wiring): store.Item must satisfy Evictable. This requires field
+// renames in store/item.go (RefCount->refs, Key->key, LastTouch->lastTouch)
+// and an internal/store/evictable.go with the four accessor methods.
+// Deferred to set-path wiring time so renames happen in one pass. ⚠️⚠️⚠️⚠️
+
 package slab
 
 //eviction policy that closes the allocator's loop
