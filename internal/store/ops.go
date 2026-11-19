@@ -14,6 +14,8 @@ var (
 	ErrNotFound    = errors.New("not found")
 	ErrNotNumeric  = errors.New("value is not a valid decimal number")
 	ErrCASMismatch = errors.New("cas token mismatch")
+	ErrOutOfMemory = errors.New("out of memory")
+	ErrTooLarge    = errors.New("object too large for cache")
 )
 
 //incr atomically adds delta to the item at key. the value must be a valid unsigned decimal string. Returns the new value

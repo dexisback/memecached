@@ -21,7 +21,14 @@ type TIC struct {
 	d       Deletable
 }
 
-func (t *TIC) Insert(now int64, ttlSeconds int64, id uint64) {
+func New(d Deletable, now int64) *TIC {
+	return &TIC{
+		d:    d,
+		head: int(now % numBuckets),
+	}
+}
+
+func (t *TIC) Insert(now int64, ttlSeconds int64, key string) {
 	if ttlSeconds <= 0 || ttlSeconds > numBuckets {
 		return
 	}
@@ -32,7 +39,7 @@ func (t *TIC) Insert(now int64, ttlSeconds int64, id uint64) {
 	if t.buckets[slot] == nil {
 		t.buckets[slot] = list.New()
 	}
-	t.buckets[slot].PushBack(id)
+	t.buckets[slot].PushBack(key)
 	t.mu.Unlock()
 }
 

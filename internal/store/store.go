@@ -1,6 +1,3 @@
-//brain
-//expose get , set , delete, and hold all other(hashtable, item, )
-
 package store
 
 import (
@@ -30,6 +27,11 @@ func NewStore(maxMem int) *Store {
 	s := &Store{
 		ht:    NewHashTable(),
 		alloc: alloc,
+		lrus:  lrus,
+	}
+
+	// TIC takes the Store as the Deletable interface
+	s.tic = transient.New(s, time.Now().Unix())
 
 	return s
 }
@@ -47,7 +49,8 @@ func (s *Store) Get(key string) (*Item, bool) {
 	}
 
 	it.Touch(now)
-	it.RefCount() // hold ref while server encodes response
+	it.AddRef() // FIX: Increment the ref count so LRU doesn't evict it while in use
+
 	c := slab.ClassForSize(it.Size())
 	if c != nil {
 		s.lrus[c.ID].Touch(it)
@@ -67,7 +70,7 @@ func (s *Store) Set(key string, val []byte, flags uint32, exptime int64) error {
 		// out of memory — try to evict
 		c := slab.ClassForSize(len(val))
 		if c == nil {
-			return ErrBadFormat
+			return ErrTooLarge
 		}
 		evicted, ok := s.lrus[c.ID].EvictOne()
 		if !ok {
@@ -114,7 +117,7 @@ func (s *Store) Set(key string, val []byte, flags uint32, exptime int64) error {
 	// 6. TIC insert
 	ttl := exptime - time.Now().Unix()
 	if ttl > 0 {
-		s.tic.Insert(time.Now().Unix(), ttl, uint64(it.CAS)) // id = CAS for simplicity
+		s.tic.Insert(time.Now().Unix(), ttl, key) // FIX: pass key, not CAS
 	}
 
 	return nil
@@ -132,8 +135,7 @@ func (s *Store) Delete(key string) {
 	}
 }
 
-func (s *Store) ExpireItem(id uint64) {
-	// We need to find the item by CAS. Linear scan is too slow.
-	// For now: TIC must hold the key, not the id. Let's fix TIC to hold key.
-	_ = id
+// FIX: ExpireItem now takes a string (the key) to satisfy the transient.Deletable interface
+func (s *Store) ExpireItem(key string) {
+	s.Delete(key)
 }

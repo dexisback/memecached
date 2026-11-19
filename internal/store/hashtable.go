@@ -27,7 +27,7 @@ type HashTable struct {
 	locks   *itemLocks
 }
 
-func NewHashTable(locks *itemLocks) *HashTable {
+func NewHashTable() *HashTable {
 	ht := &HashTable{
 		buckets: make([]bucket, initialBuckets),
 		locks:   &itemLocks{},

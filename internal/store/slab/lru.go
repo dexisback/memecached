@@ -27,6 +27,7 @@ type Evictable interface {
 	RefCount() int32
 	Chunk() []byte // the chunk this item's value lives in
 	Key() string   // for the caller's hashtable cleanup
+	LastTouch() int64
 }
 
 // LRU list for one class
@@ -78,23 +79,22 @@ func (c *ClassLRU) Remove(item Evictable) {
 	}
 
 }
-
-func (c *ClassLRU) EvictOne() bool {
+func (c *ClassLRU) EvictOne() (Evictable, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
 	for el := c.l.Back(); el != nil; el = el.Prev() {
 		e := el.Value.(*evictEntry)
 		if e.item.RefCount() > 0 {
-			continue // pinned by a live get; skip
+			continue
 		}
 		chunk := e.item.Chunk()
 		c.l.Remove(el)
 		delete(c.index, chunkPtr(chunk))
 		c.alloc.Free(chunk)
-		return true
+		return e.item, true // <-- FIX: return the item
 	}
-	return false
+	return nil, false // <-- FIX: return nil, false
 }
 
 // Len returns the number of itesm in this class's ka LRU:
