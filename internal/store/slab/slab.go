@@ -46,14 +46,14 @@ func NewAllocator(maxMem int) *Allocator {
 //alloc returns a chunks of at least size bytes, or nil if it doesnt have a free chunk / no mem to assign a slab
 
 func (a *Allocator) Alloc(size int) []byte {
-	c := ClassForSize(size)
-	if c == nil {
+	c := ClassForSize(size) //gain the class size which would be apt for the incoming thing
+	if c == nil {           //if class size is nil, means size is empty
 		return nil
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
-	ca := a.classes[c.ID]
+	ca := a.classes[c.ID] //c is a pointer to the selected class that is most apt for the thing, then c.ID is the ID of that class
 
 	// 1. free list has a chunk
 	if n := len(ca.free); n > 0 {
