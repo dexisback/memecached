@@ -9,11 +9,12 @@ import (
 )
 
 type Store struct {
-	mu    sync.RWMutex
-	ht    *HashTable
-	alloc *slab.Allocator
-	lrus  map[int]*slab.ClassLRU
-	tic   *transient.TIC
+	mu     sync.RWMutex
+	ht     *HashTable
+	alloc  *slab.Allocator
+	lrus   map[int]*slab.ClassLRU
+	tic    *transient.TIC
+	leases *LeaseManager
 }
 
 func NewStore(maxMem int) *Store {
@@ -30,40 +31,58 @@ func NewStore(maxMem int) *Store {
 		lrus:  lrus,
 	}
 
-	// TIC takes the Store as the Deletable interface
 	s.tic = transient.New(s, time.Now().Unix())
-
+	s.leases = NewLeaseManager()
 	return s
 }
 
-func (s *Store) Get(key string) (*Item, bool) {
-	it := s.ht.Get(key)
-	if it == nil {
-		return nil, false
-	}
-
+// Get returns (item, hit, leaseToken).
+// If hit is true, item is non-nil and leaseToken is 0.
+// If hit is false, item is nil. If leaseToken > 0, this client "won" the miss
+// and must fetch from DB and set with this token. If leaseToken == 0, another
+// client is already fetching (client should WAIT).
+func (s *Store) Get(key string) (*Item, bool, uint64) {
 	now := time.Now().Unix()
-	if it.Expired(now) {
+	it := s.ht.Get(key)
+
+	if it != nil && !it.Expired(now) {
+		// HIT
+		it.Touch(now)
+		it.AddRef()
+		c := slab.ClassForSize(it.Size())
+		if c != nil {
+			s.lrus[c.ID].Touch(it)
+		}
+		return it, true, 0
+	}
+
+	// MISS (or expired)
+	if it != nil {
+		// it existed but was expired, clean it up
 		s.Delete(key)
-		return nil, false
 	}
 
-	it.Touch(now)
-	it.AddRef() // FIX: Increment the ref count so LRU doesn't evict it while in use
-
-	c := slab.ClassForSize(it.Size())
-	if c != nil {
-		s.lrus[c.ID].Touch(it)
+	// Issue a lease
+	token, ok := s.leases.Issue(key, now)
+	if !ok {
+		// another client is already fetching; tell caller to wait
+		return nil, false, 0
 	}
-
-	return it, true
+	return nil, false, token
 }
 
 func (s *Store) Release(it *Item) {
 	it.Unref()
 }
 
-func (s *Store) Set(key string, val []byte, flags uint32, exptime int64) error {
+func (s *Store) Set(key string, val []byte, flags uint32, exptime int64, leaseToken uint64) error {
+	// 0. Validate lease (if provided)
+	if leaseToken != 0 {
+		if !s.leases.Validate(key, leaseToken) {
+			return ErrLeaseInvalid
+		}
+	}
+
 	// 1. allocate memory
 	chunk := s.alloc.Alloc(len(val))
 	if chunk == nil {
@@ -117,13 +136,15 @@ func (s *Store) Set(key string, val []byte, flags uint32, exptime int64) error {
 	// 6. TIC insert
 	ttl := exptime - time.Now().Unix()
 	if ttl > 0 {
-		s.tic.Insert(time.Now().Unix(), ttl, key) // FIX: pass key, not CAS
+		s.tic.Insert(time.Now().Unix(), ttl, key)
 	}
 
 	return nil
 }
 
 func (s *Store) Delete(key string) {
+	s.leases.Invalidate(key)
+
 	it := s.ht.Delete(key)
 	if it == nil {
 		return
@@ -135,7 +156,11 @@ func (s *Store) Delete(key string) {
 	}
 }
 
-// FIX: ExpireItem now takes a string (the key) to satisfy the transient.Deletable interface
 func (s *Store) ExpireItem(key string) {
 	s.Delete(key)
+}
+
+func (s *Store) Tick(now int64) {
+	s.tic.Tick(now)
+	s.leases.Sweep(now)
 }
