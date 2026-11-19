@@ -11,22 +11,14 @@ import (
 const numBuckets = 3600 // one hour of seconds
 
 type Deletable interface {
-	ExpireItem(id uint64) // Must be idempotent (safe to call twice)
+	ExpireItem(key string) // Must be idempotent (safe to call twice)
 }
 
 type TIC struct {
 	mu      sync.Mutex
 	buckets [numBuckets]*list.List
-	head    int //head starts from the beginning and ticks constantly as a background process (moves forward ) and poitns at the items whom to dlt
+	head    int
 	d       Deletable
-}
-
-func New(d Deletable, now int64) *TIC {
-	return &TIC{
-		d: d,
-		// FIX 1: Align the head with the current wall clock
-		head: int(now % numBuckets),
-	}
 }
 
 func (t *TIC) Insert(now int64, ttlSeconds int64, id uint64) {
@@ -64,7 +56,7 @@ func (t *TIC) Tick(now int64) {
 		t.mu.Unlock()
 		if l != nil {
 			for el := l.Front(); el != nil; el = el.Next() {
-				t.d.ExpireItem(el.Value.(uint64))
+				t.d.ExpireItem(el.Value.(string))
 			}
 		}
 		t.mu.Lock()
