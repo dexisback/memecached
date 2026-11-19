@@ -44,6 +44,54 @@ func (w *Writer) WriteValue(cmd *Command, items []*store.Item) error {
 	return w.out(buf)
 }
 
+func (w *Writer) WriteStored(cmd *Command) error {
+	if cmd.NoReply {
+		return nil
+	}
+	return w.out([]byte("STORED\r\n"))
+}
+
+func (w *Writer) WriteNotStored(cmd *Command) error {
+	if cmd.NoReply {
+		return nil
+	}
+	return w.out([]byte("NOT_STORED\r\n"))
+}
+
+func (w *Writer) WriteDeleted(cmd *Command) error {
+	if cmd.NoReply {
+		return nil
+	}
+	return w.out([]byte("DELETED\r\n"))
+}
+
+func (w *Writer) WriteNotFound(cmd *Command) error {
+	if cmd.NoReply {
+		return nil
+	}
+	return w.out([]byte("NOT_FOUND\r\n"))
+}
+
+func (w *Writer) WriteExists(cmd *Command) error {
+	if cmd.NoReply {
+		return nil
+	}
+	return w.out([]byte("EXISTS\r\n"))
+}
+
+func (w *Writer) WriteNumber(cmd *Command, n uint64) error {
+	if cmd.NoReply {
+		return nil
+	}
+	buf := strconv.AppendUint(nil, n, 10)
+	buf = append(buf, "\r\n"...)
+	return w.out(buf)
+}
+
+func (w *Writer) WriteError(msg string) error {
+	return w.out([]byte(msg + "\r\n"))
+}
+
 //GETS is exactly like GET, but it also returns the CAS token with the value
 //why ? because if a client wants to do a safe read-modify-write , it must use GETS to get hold of CAS token to figure out if someone else did or no
 //why not include CAS in GET in itself? because not everyone wants to read then write shanaya, this is high scale we're talking about, oh my god
