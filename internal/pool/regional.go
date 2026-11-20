@@ -1,3 +1,4 @@
+// one shared copy per region,for large and rarely used items
 package pool
 
 type RegionalPool struct {
