@@ -128,7 +128,7 @@ func (s Server) String() string {
 
 // Pool is the interface every specific pool type must implement.
 type Pool interface {
-	Name() string                 //ex: wildcard  , etc
-	Pick(key string) Server       //returns the single server that owns the given key
-	Replicas(key string) []Server //returns all servers that hold a copy of the given key
+	Name() string                            //ex: wildcard  , etc
+	Pick(clientIP string, key string) Server //returns the single server that owns the given key
+	Replicas(key string) []Server            //returns all servers that hold a copy of the given key
 }

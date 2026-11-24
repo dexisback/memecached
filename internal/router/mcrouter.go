@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/dexisback/memecached/internal/gutter"
 	"github.com/dexisback/memecached/internal/pool"
 )
 
@@ -21,6 +22,7 @@ const (
 type Router struct {
 	sm     *ServerMap
 	window chan struct{} //flow control for udp
+	gutter *gutter.Gutter
 }
 
 func NewRouter(sm *ServerMap, windowSize int) *Router {
@@ -30,6 +32,7 @@ func NewRouter(sm *ServerMap, windowSize int) *Router {
 	return &Router{
 		sm:     sm,
 		window: make(chan struct{}, windowSize),
+		gutter: gutter.New(0),
 	}
 }
 
@@ -83,6 +86,9 @@ func (r *Router) Get(poolName, key, clientIP string) ([]byte, error) {
 	buf := make([]byte, 2048)
 	n, err := conn.Read(buf) //read res
 	if err != nil {
+		if v, ok := r.gutter.Get(key); ok {
+			return v, nil
+		}
 		return nil, err
 	}
 	return buf[:n], nil
