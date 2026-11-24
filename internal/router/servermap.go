@@ -1,3 +1,10 @@
+//is the directory that tells the router which pool to use
+//when mcrouter gets a request, it doesnt know where user:42 lives. it has to look it up
+//when user:42 enters, and knows it belongs to the "wildcard" pool. now this asks the ServerMap to hand back the WildCardPool
+//mcrouter calls .PIck("user:42") on that pool to get the exact server IP
+
+//without the ServerMap, the router would have to hardcode the pools. With it, the router can dynamically look up any pool (wilcard, app, replicated, regional) by name and route the request
+
 package router
 
 import (
