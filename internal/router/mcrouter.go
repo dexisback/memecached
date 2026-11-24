@@ -12,6 +12,7 @@ import (
 	"net"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/dexisback/memecached/internal/gutter"
@@ -36,6 +37,11 @@ type Router struct {
 	sm     *ServerMap
 	window chan struct{} //flow control for udp
 	gutter *gutter.Gutter
+
+	//stats for warmup:
+	statMu sync.Mutex
+	hits   int64
+	misses int64
 }
 
 func NewRouter(sm *ServerMap, windowSize int) *Router {
@@ -47,6 +53,29 @@ func NewRouter(sm *ServerMap, windowSize int) *Router {
 		window: make(chan struct{}, windowSize),
 		gutter: gutter.New(0),
 	}
+}
+
+// RecordHit is called when a get succeeds.
+func (r *Router) RecordHit() {
+	r.statMu.Lock()
+	r.hits++
+	r.statMu.Unlock()
+}
+
+func (r *Router) RecordMiss() {
+	r.statMu.Lock()
+	r.misses++
+	r.statMu.Unlock()
+}
+
+func (r *Router) HitRate() float64 {
+	r.statMu.Lock()
+	defer r.statMu.Unlock()
+	total := r.hits + r.misses
+	if total == 0 {
+		return 0
+	}
+	return (float64(r.hits) / float64(total))
 }
 
 // SetGutter stores a fallback entry in the router's gutter cache (e.g. after a DB read on server failure).

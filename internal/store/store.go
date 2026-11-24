@@ -9,12 +9,13 @@ import (
 )
 
 type Store struct {
-	mu     sync.RWMutex
-	ht     *HashTable
-	alloc  *slab.Allocator
-	lrus   map[int]*slab.ClassLRU
-	tic    *transient.TIC
-	leases *LeaseManager
+	mu          sync.RWMutex
+	ht          *HashTable
+	alloc       *slab.Allocator
+	lrus        map[int]*slab.ClassLRU
+	tic         *transient.TIC
+	leases      *LeaseManager
+	lastDeleted map[string]time.Time
 }
 
 func NewStore(maxMem int) *Store {
@@ -26,9 +27,10 @@ func NewStore(maxMem int) *Store {
 	}
 
 	s := &Store{
-		ht:    NewHashTable(),
-		alloc: alloc,
-		lrus:  lrus,
+		ht:          NewHashTable(),
+		alloc:       alloc,
+		lrus:        lrus,
+		lastDeleted: make(map[string]time.Time),
 	}
 
 	s.tic = transient.New(s, time.Now().Unix())
@@ -143,7 +145,21 @@ func (s *Store) Set(key string, val []byte, flags uint32, exptime int64, leaseTo
 }
 
 func (s *Store) Delete(key string) {
+	s.deleteItem(key, true)
+}
+
+func (s *Store) ExpireItem(key string) {
+	s.deleteItem(key, false)
+}
+
+func (s *Store) deleteItem(key string, recordHoldOff bool) {
 	s.leases.Invalidate(key)
+
+	if recordHoldOff {
+		s.mu.Lock()
+		s.lastDeleted[key] = time.Now()
+		s.mu.Unlock()
+	}
 
 	it := s.ht.Delete(key)
 	if it == nil {
@@ -156,11 +172,13 @@ func (s *Store) Delete(key string) {
 	}
 }
 
-func (s *Store) ExpireItem(key string) {
-	s.Delete(key)
-}
-
 func (s *Store) Tick(now int64) {
 	s.tic.Tick(now)
 	s.leases.Sweep(now)
+}
+
+func (s *Store) LastDeleted(key string) time.Time {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.lastDeleted[key]
 }

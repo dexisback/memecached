@@ -1,0 +1,108 @@
+//cold cluster warmup
+//before: when a brand new frontend cluster starts up (or comes back up from the cold restart), its cache is empty.
+//now : the cold cluster fetches from the warm clusters instead of db (fallback to db only if warm cluster missed asw)
+
+package region
+
+import (
+	"errors"
+	"sync"
+	"time"
+
+	"github.com/dexisback/memecached/internal/router"
+	"github.com/dexisback/memecached/internal/store"
+)
+
+const deleteHoldOff = 2 * time.Second
+
+var ErrHoldOff = errors.New("rejected: recent delete hold-off")
+
+type Warmup struct {
+	mu       sync.RWMutex
+	cold     *router.Router
+	warm     *router.Router
+	poolName string
+	store    *store.Store // Need store to check LastDeleted
+	active   bool         //true means its still in warmup phase
+	deadline time.Time
+}
+
+func NewWarmup(cold, warm *router.Router, store *store.Store, poolName string, duration time.Duration) *Warmup {
+	return &Warmup{
+		cold:     cold,
+		warm:     warm,
+		store:    store,
+		poolName: poolName,
+		active:   true,
+		deadline: time.Now().Add(duration), //duration = how long the warmup phase lasts
+	}
+}
+
+// Get tries the cold cluster first, falls back to the warm cluster during active warmup
+// (populating cold unless blocked by the delete hold-off), and returns false if both miss.
+func (w *Warmup) Get(key, clientIP string) ([]byte, bool) {
+	// cold cluster
+	if w.cold != nil {
+		if val, err := w.cold.Get(w.poolName, key, clientIP); err == nil {
+			w.cold.RecordHit()
+			return val, true
+		}
+		w.cold.RecordMiss()
+	}
+
+	// try warm cluster
+	w.mu.RLock()
+	active := w.active
+	warm := w.warm
+	w.mu.RUnlock()
+
+	if active && warm != nil {
+		if val, err := warm.Get(w.poolName, key, clientIP); err == nil {
+			_ = w.Set(key, val)
+			return val, true
+		}
+	}
+
+	// both missed, then caller goes to DB
+	return nil, false
+}
+
+// Set writes to the cold cluster unless key is within the hold-off window of a recent delete.
+func (w *Warmup) Set(key string, value []byte) error {
+	if w.store != nil {
+		deletedAt := w.store.LastDeleted(key)
+		if !deletedAt.IsZero() && time.Since(deletedAt) < deleteHoldOff { // deletes to the cold cluster carry a 2 second holdoff
+			return ErrHoldOff
+		}
+	}
+	if w.cold == nil {
+		return router.ErrNoServer
+	}
+	return w.cold.Set(w.poolName, key, value)
+}
+
+// Active reports whether the warmup phase is currently active.
+func (w *Warmup) Active() bool {
+	w.mu.RLock()
+	defer w.mu.RUnlock()
+	return w.active
+}
+
+func (w *Warmup) Deactivate() {
+	w.mu.Lock()
+	w.active = false
+	w.mu.Unlock()
+}
+
+// Tick checks if the deadline has passed or hit rate > 90% and deactivates warmup if so.
+func (w *Warmup) Tick() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if !w.active {
+		return
+	}
+	// end warmup if we've hit the deadline or hit rate > 90%
+	if time.Now().After(w.deadline) || (w.cold != nil && w.cold.HitRate() > 0.90) {
+		w.active = false
+	}
+}
