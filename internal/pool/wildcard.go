@@ -40,7 +40,7 @@ func (p *WildcardPool) buildRing() {
 
 func (p *WildcardPool) Name() string { return p.name }
 
-func (p *WildcardPool) Pick(key string) Server {
+func (p *WildcardPool) Pick(clientIP string, key string) Server {
 	if len(p.ring) == 0 {
 		return Server{}
 	}
@@ -56,5 +56,9 @@ func (p *WildcardPool) Pick(key string) Server {
 }
 
 func (p *WildcardPool) Replicas(key string) []Server {
-	return []Server{p.Pick(key)}
+	srv := p.Pick("", key)
+	if srv.Addr == "" {
+		return nil
+	}
+	return []Server{srv}
 }

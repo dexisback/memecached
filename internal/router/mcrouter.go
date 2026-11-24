@@ -4,9 +4,14 @@
 package router
 
 import (
+	"bufio"
+	"bytes"
 	"errors"
+	"fmt"
+	"io"
 	"net"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/dexisback/memecached/internal/gutter"
@@ -17,6 +22,14 @@ const (
 	DefaultWindowSize = 16 // max outstanding requests per router
 	UDPTimeout        = 500 * time.Millisecond
 	TCPTimeout        = 2 * time.Second
+	maxUDPDatagram    = 65536
+)
+
+var (
+	ErrPoolNotFound = errors.New("pool not found")
+	ErrNoServer     = errors.New("no server available in pool")
+	ErrCacheMiss    = errors.New("cache miss")
+	ErrInvalidKey   = errors.New("invalid key")
 )
 
 type Router struct {
@@ -36,120 +49,253 @@ func NewRouter(sm *ServerMap, windowSize int) *Router {
 	}
 }
 
+// SetGutter stores a fallback entry in the router's gutter cache (e.g. after a DB read on server failure).
+func (r *Router) SetGutter(key string, value []byte) {
+	r.gutter.Set(key, value)
+}
+
+// Gutter returns the router's gutter cache for maintenance (such as periodic Sweep) or inspection.
+func (r *Router) Gutter() *gutter.Gutter {
+	return r.gutter
+}
+
 // takes a slot in the sliding window, blocking if full
 func (r *Router) acquire() { r.window <- struct{}{} }
 
 // free a slot
 func (r *Router) release() { <-r.window }
 
-// return the corect server handout to the servermap for a given key in the pool
-// if clientIP is non empty and the pool is replicated, it picks the client local replica
-func (r *Router) pickServer(poolName, key, clientIP string) (pool.Server, error) {
-	p := r.sm.Get(poolName)
-	if p == nil {
-		return pool.Server{}, errors.New("pool not found")
+func validateKey(key string) error {
+	if key == "" || strings.ContainsAny(key, " \t\r\n") {
+		return ErrInvalidKey
 	}
-
-	// Special handling for ReplicatedPool, which needs the client IP
-	if rp, ok := p.(*pool.ReplicatedPool); ok && clientIP != "" {
-		return rp.Pick(clientIP, key), nil
-	}
-
-	// Fallback to standard Pick
-	return p.Pick(key), nil
+	return nil
 }
 
-// Get implements GET request to the correct server via UDP:
+// Get routes a GET request to the right server (UDP when configured, otherwise TCP),
+// falling back to Primary on RegionalPool misses and to Gutter on backend failures.
 func (r *Router) Get(poolName, key, clientIP string) ([]byte, error) {
-	srv, err := r.pickServer(poolName, key, clientIP)
-	if err != nil {
+	if err := validateKey(key); err != nil {
 		return nil, err
+	}
+
+	p := r.sm.Get(poolName)
+	if p == nil {
+		return nil, ErrPoolNotFound
+	}
+
+	srv := p.Pick(clientIP, key)
+	var err error
+	if srv.Addr != "" {
+		var val []byte
+		val, err = r.getFromServer(srv, key)
+		if err == nil {
+			return val, nil
+		}
+	} else {
+		err = ErrNoServer
+	}
+
+	// RegionalPool falls back to the master region's primary server on local miss or failure.
+	if rp, ok := p.(*pool.RegionalPool); ok {
+		primarySrv := rp.Primary(clientIP, key)
+		if primarySrv.Addr != "" && primarySrv != srv {
+			val, pErr := r.getFromServer(primarySrv, key)
+			if pErr == nil {
+				return val, nil
+			}
+			err = pErr
+		}
+	}
+
+	// Only consult Gutter when the backend failed to respond, not on a normal cache miss.
+	if !errors.Is(err, ErrCacheMiss) {
+		if v, ok := r.gutter.Get(key); ok {
+			return v, nil
+		}
+	}
+	return nil, err
+}
+
+func (r *Router) getFromServer(srv pool.Server, key string) ([]byte, error) {
+	if srv.Addr == "" || (srv.UDPPort <= 0 && srv.TCPPort <= 0) {
+		return nil, ErrNoServer
 	}
 
 	r.acquire() //take a slot in the sliding window
 	defer r.release()
 
-	addr := net.JoinHostPort(srv.Addr, strconv.Itoa(srv.UDPPort)) //dial udp
-	conn, err := net.Dial("udp", addr)
-	if err != nil {
-		return nil, err
-	}
-	defer conn.Close()
+	payload := buildGetRequest(key)
 
-	conn.SetDeadline(time.Now().Add(UDPTimeout))
-
-	payload := buildGetRequest(key) //builds get/key/r/n types shi
-	if _, err := conn.Write(payload); err != nil {
-		return nil, err
-	}
-
-	buf := make([]byte, 2048)
-	n, err := conn.Read(buf) //read res
-	if err != nil {
-		if v, ok := r.gutter.Get(key); ok {
-			return v, nil
+	if srv.UDPPort > 0 {
+		addr := net.JoinHostPort(srv.Addr, strconv.Itoa(srv.UDPPort))
+		conn, err := net.DialTimeout("udp", addr, UDPTimeout)
+		if err != nil {
+			return nil, err
 		}
-		return nil, err
-	}
-	return buf[:n], nil
-}
+		defer conn.Close()
+		conn.SetDeadline(time.Now().Add(UDPTimeout))
 
-// Set routes a SET request via UDP:
-func (r *Router) Set(poolName, key string, value []byte) error {
-	srv, err := r.pickServer(poolName, key, "")
-	if err != nil {
-		return err
-	}
+		if _, err := conn.Write(payload); err != nil {
+			return nil, err
+		}
 
-	r.acquire()
-	defer r.release()
+		buf := make([]byte, maxUDPDatagram)
+		n, err := conn.Read(buf)
+		if err != nil {
+			return nil, err
+		}
+		return parseGetResponse(bufio.NewReader(bytes.NewReader(buf[:n])), key)
+	}
 
 	addr := net.JoinHostPort(srv.Addr, strconv.Itoa(srv.TCPPort))
-	conn, err := net.Dial("tcp", addr)
+	conn, err := net.DialTimeout("tcp", addr, TCPTimeout)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer conn.Close()
 	conn.SetDeadline(time.Now().Add(TCPTimeout))
 
-	payload := buildSetRequest(key, value) // formats "set key 0 0 <len>\r\n<value>\r\n"
-	_, err = conn.Write(payload)
+	if _, err := conn.Write(payload); err != nil {
+		return nil, err
+	}
+	return parseGetResponse(bufio.NewReader(conn), key)
+}
+
+// parseGetResponse parses a memcached text GET response ("VALUE ...\r\n<bytes>\r\nEND\r\n" or "END\r\n").
+func parseGetResponse(br *bufio.Reader, expectedKey string) ([]byte, error) {
+	line, err := br.ReadString('\n')
 	if err != nil {
+		return nil, err
+	}
+	line = strings.TrimRight(line, "\r\n")
+
+	if line == "END" {
+		return nil, ErrCacheMiss
+	}
+	if line == "ERROR" || strings.HasPrefix(line, "CLIENT_ERROR") || strings.HasPrefix(line, "SERVER_ERROR") {
+		return nil, errors.New(line)
+	}
+	if !strings.HasPrefix(line, "VALUE ") {
+		return nil, fmt.Errorf("unexpected get response: %q", line)
+	}
+
+	fields := strings.Fields(line)
+	if len(fields) < 4 {
+		return nil, fmt.Errorf("malformed VALUE header: %q", line)
+	}
+	if fields[1] != expectedKey {
+		return nil, fmt.Errorf("unexpected key in response: got %q, want %q", fields[1], expectedKey)
+	}
+
+	size, err := strconv.Atoi(fields[3])
+	if err != nil || size < 0 {
+		return nil, fmt.Errorf("invalid value length in header: %q", line)
+	}
+
+	val := make([]byte, size)
+	if _, err := io.ReadFull(br, val); err != nil {
+		return nil, err
+	}
+
+	var trailer [2]byte
+	if _, err := io.ReadFull(br, trailer[:]); err != nil {
+		return nil, err
+	}
+	if trailer[0] != '\r' || trailer[1] != '\n' {
+		return nil, errors.New("malformed value trailer")
+	}
+
+	endLine, err := br.ReadString('\n')
+	if err != nil {
+		return nil, err
+	}
+	if strings.TrimRight(endLine, "\r\n") != "END" {
+		return nil, fmt.Errorf("expected END after value, got %q", strings.TrimRight(endLine, "\r\n"))
+	}
+
+	return val, nil
+}
+
+// Set routes a SET request over TCP to all replicas responsible for the key.
+func (r *Router) Set(poolName, key string, value []byte) error {
+	payload := buildSetRequest(key, value)
+	return r.forEachReplica(poolName, key, func(srv pool.Server) error {
+		line, err := sendTCPCommand(srv, payload)
+		if err != nil {
+			return err
+		}
+		if line != "STORED" {
+			return fmt.Errorf("set failed: %s", line)
+		}
+		return nil
+	})
+}
+
+// Delete broadcasts a DELETE over TCP to all replicas responsible for the key.
+func (r *Router) Delete(poolName, key string) error {
+	payload := buildDeleteRequest(key)
+	return r.forEachReplica(poolName, key, func(srv pool.Server) error {
+		line, err := sendTCPCommand(srv, payload)
+		if err != nil {
+			return err
+		}
+		if line != "DELETED" && line != "NOT_FOUND" {
+			return fmt.Errorf("delete failed: %s", line)
+		}
+		return nil
+	})
+}
+
+func (r *Router) forEachReplica(poolName, key string, fn func(pool.Server) error) error {
+	if err := validateKey(key); err != nil {
 		return err
 	}
 
-	// Read "STORED\r\n"
-	resp := make([]byte, 128)
-	_, err = conn.Read(resp)
-	return err
-}
-
-// delete broadcasts the delete to all replicas if the pool is replicated
-func (r *Router) Delete(poolName, key string) error {
 	p := r.sm.Get(poolName)
 	if p == nil {
-		return errors.New("pool not found")
+		return ErrPoolNotFound
 	}
+
+	servers := p.Replicas(key)
+	if len(servers) == 0 {
+		return ErrNoServer
+	}
+
+	r.gutter.Delete(key)
 
 	r.acquire()
 	defer r.release()
 
-	servers := p.Replicas(key)
 	var firstErr error
 	for _, srv := range servers {
-		addr := net.JoinHostPort(srv.Addr, strconv.Itoa(srv.TCPPort))
-		conn, err := net.Dial("tcp", addr)
-		if err != nil {
-			firstErr = err
-			continue
-		}
-		conn.SetDeadline(time.Now().Add(TCPTimeout))
-		payload := buildDeleteRequest(key)
-		_, err = conn.Write(payload)
-		conn.Close()
-		if err != nil && firstErr == nil {
+		if err := fn(srv); err != nil && firstErr == nil {
 			firstErr = err
 		}
 	}
 	return firstErr
+}
+
+func sendTCPCommand(srv pool.Server, payload []byte) (string, error) {
+	if srv.Addr == "" || srv.TCPPort <= 0 {
+		return "", ErrNoServer
+	}
+
+	addr := net.JoinHostPort(srv.Addr, strconv.Itoa(srv.TCPPort))
+	conn, err := net.DialTimeout("tcp", addr, TCPTimeout)
+	if err != nil {
+		return "", err
+	}
+	defer conn.Close()
+	conn.SetDeadline(time.Now().Add(TCPTimeout))
+
+	if _, err := conn.Write(payload); err != nil {
+		return "", err
+	}
+
+	line, err := bufio.NewReader(conn).ReadString('\n')
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimRight(line, "\r\n"), nil
 }

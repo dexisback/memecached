@@ -63,6 +63,13 @@ func (g *Gutter) Set(key string, value []byte) {
 	}
 }
 
+// Delete removes a key from the gutter cache if present.
+func (g *Gutter) Delete(key string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	delete(g.entries, key)
+}
+
 // Sweep removes all expired entries. Called periodically.
 func (g *Gutter) Sweep() {
 	g.mu.Lock()

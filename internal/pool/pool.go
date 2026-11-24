@@ -132,3 +132,10 @@ type Pool interface {
 	Pick(clientIP string, key string) Server //returns the single server that owns the given key
 	Replicas(key string) []Server            //returns all servers that hold a copy of the given key
 }
+
+var (
+	_ Pool = (*WildcardPool)(nil)
+	_ Pool = (*AppPool)(nil)
+	_ Pool = (*ReplicatedPool)(nil)
+	_ Pool = (*RegionalPool)(nil)
+)

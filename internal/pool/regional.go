@@ -18,15 +18,19 @@ func NewRegionalPool(name string, localServers, primaryServers []Server) *Region
 func (p *RegionalPool) Name() string { return p.name }
 
 // the router will fallback to Primary() if the local server returns a miss.
-func (p *RegionalPool) Pick(key string) Server {
-	return p.local.Pick(key)
+func (p *RegionalPool) Pick(clientIP, key string) Server {
+	return p.local.Pick(clientIP, key)
 }
 
 func (p *RegionalPool) Replicas(key string) []Server {
-	return []Server{p.local.Pick(key)}
+	srv := p.local.Pick("", key)
+	if srv.Addr == "" {
+		return nil
+	}
+	return []Server{srv}
 }
 
 // Primary returns the server in the master region, used for fallback.
-func (p *RegionalPool) Primary(key string) Server {
-	return p.primary.Pick(key)
+func (p *RegionalPool) Primary(clientIP, key string) Server {
+	return p.primary.Pick(clientIP, key)
 }

@@ -13,5 +13,9 @@ func NewAppPool(name string, servers []Server) *AppPool {
 
 // Replicas for an app pool is also just the single primary server.
 func (p *AppPool) Replicas(key string) []Server {
-	return []Server{p.Pick(key)}
+	srv := p.Pick("", key)
+	if srv.Addr == "" {
+		return nil
+	}
+	return []Server{srv}
 }
