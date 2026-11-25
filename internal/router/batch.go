@@ -10,6 +10,7 @@ import (
 	"bufio"
 	"bytes"
 	"errors"
+	"io"
 	"net"
 	"strconv"
 	"strings"
@@ -29,28 +30,6 @@ func (r *Router) batchGroups(poolName string, keys []string, clientIP string) (m
 		groups[srv] = append(groups[srv], k)
 	}
 	return groups, nil
-}
-
-// // MultiGet fetches multiple keys, batching by server.
-func (r *Router) MultiGet(poolName string, keys []string, clientIP string) (map[string][]byte, error) {
-	groups, err := r.batchGroups(poolName, keys, clientIP)
-	if err != nil {
-		return nil, err
-	}
-
-	result := make(map[string][]byte)
-	for srv, batch := range groups {
-		r.acquire()
-		vals, err := r.fetchBatch(srv, batch)
-		r.release()
-		if err != nil {
-			continue
-		}
-		for k, v := range vals {
-			result[k] = v
-		}
-	}
-	return result, nil
 }
 
 // fetchbatch sends one UDP request with all keys and parses the response
@@ -77,51 +56,57 @@ func (r *Router) fetchBatch(srv pool.Server, keys []string) (map[string][]byte, 
 	if err != nil {
 		return nil, err
 	}
-	return parseBatchResponse(buf[:n], keys)
+	return parseBatchResponse(conn, buf[:n], keys)
 }
 
-func parseBatchResponse(data []byte, requested []string) (map[string][]byte, error) {
+func parseBatchResponse(conn net.Conn, initialBuf []byte, requested []string) (map[string][]byte, error) {
 	wanted := make(map[string]bool, len(requested))
 	for _, k := range requested {
 		wanted[k] = true
 	}
 
 	out := make(map[string][]byte)
-	scanner := bufio.NewScanner(bytes.NewReader(data))
+	reader := bufio.NewReader(io.MultiReader(bytes.NewReader(initialBuf), conn))
 
-	for scanner.Scan() {
-		line := scanner.Text()
+	for {
+		line, err := reader.ReadString('\n')
+		if err != nil {
+			return nil, err
+		}
+		line = strings.TrimRight(line, "\r\n")
 		if line == "END" {
-			break
+			return out, nil
 		}
 		if !strings.HasPrefix(line, "VALUE ") {
 			return nil, errors.New("bad batch response")
 		}
-		// VALUE <key> <flags> <bytes>
+
 		parts := strings.Fields(line)
 		if len(parts) < 4 {
 			return nil, errors.New("bad VALUE line")
 		}
 		key := parts[1]
 		size, err := strconv.Atoi(parts[3])
-		if err != nil {
-			return nil, err
+		if err != nil || size < 0 {
+			return nil, errors.New("invalid value length")
 		}
 
-		// The next `size` bytes are the value, then a trailing \r\n.
 		value := make([]byte, size)
-		if !scanner.Scan() {
-			return nil, errors.New("truncated value")
+		if _, err := io.ReadFull(reader, value); err != nil {
+			return nil, err
 		}
-		// Note: Scanner strips \r\n, so we can't use it for binary-safe values.
-		// This is a simplification. Real code reads exact bytes from the conn.
-		copy(value, scanner.Bytes())
+		var trailer [2]byte
+		if _, err := io.ReadFull(reader, trailer[:]); err != nil {
+			return nil, err
+		}
+		if trailer[0] != '\r' || trailer[1] != '\n' {
+			return nil, errors.New("malformed value trailer")
+		}
 
 		if wanted[key] {
 			out[key] = value
 		}
 	}
-	return out, scanner.Err()
 }
 
 func (r *Router) pickServer(

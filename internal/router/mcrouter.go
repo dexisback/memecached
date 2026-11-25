@@ -6,6 +6,7 @@ package router
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -101,49 +102,56 @@ func validateKey(key string) error {
 	return nil
 }
 
-// Get routes a GET request to the right server (UDP when configured, otherwise TCP),
-// falling back to Primary on RegionalPool misses and to Gutter on backend failures.
+// Get fetches one key through the batched router path.
 func (r *Router) Get(poolName, key, clientIP string) ([]byte, error) {
-	if err := validateKey(key); err != nil {
+	res, err := r.MultiGet(poolName, []string{key}, clientIP)
+	if err != nil {
+		return nil, err
+	}
+	value, ok := res[key]
+	if !ok {
+		return nil, errors.New("miss")
+	}
+	return value, nil
+}
+
+// MultiGet groups keys by server and fetches each group through the DAG.
+func (r *Router) MultiGet(poolName string, keys []string, clientIP string) (map[string][]byte, error) {
+	groups, err := r.batchGroups(poolName, keys, clientIP)
+	if err != nil {
 		return nil, err
 	}
 
-	p := r.sm.Get(poolName)
-	if p == nil {
-		return nil, ErrPoolNotFound
+	result := make(map[string][]byte)
+	var resultMu sync.Mutex
+	dag := NewDAG()
+
+	for srv, batch := range groups {
+		srv, batch := srv, batch
+		dag.AddTask(&Task{
+			Name: "fetch-" + srv.Addr,
+			Run: func(ctx context.Context) error {
+				r.acquire()
+				values, err := r.fetchBatch(srv, batch)
+				r.release()
+				if err != nil {
+					return err
+				}
+
+				resultMu.Lock()
+				for key, value := range values {
+					result[key] = value
+				}
+				resultMu.Unlock()
+				return nil
+			},
+		})
 	}
 
-	srv := p.Pick(clientIP, key)
-	var err error
-	if srv.Addr != "" {
-		var val []byte
-		val, err = r.getFromServer(srv, key)
-		if err == nil {
-			return val, nil
-		}
-	} else {
-		err = ErrNoServer
+	if err := dag.Run(context.Background()); err != nil {
+		return nil, err
 	}
-
-	// RegionalPool falls back to the master region's primary server on local miss or failure.
-	if rp, ok := p.(*pool.RegionalPool); ok {
-		primarySrv := rp.Primary(clientIP, key)
-		if primarySrv.Addr != "" && primarySrv != srv {
-			val, pErr := r.getFromServer(primarySrv, key)
-			if pErr == nil {
-				return val, nil
-			}
-			err = pErr
-		}
-	}
-
-	// Only consult Gutter when the backend failed to respond, not on a normal cache miss.
-	if !errors.Is(err, ErrCacheMiss) {
-		if v, ok := r.gutter.Get(key); ok {
-			return v, nil
-		}
-	}
-	return nil, err
+	return result, nil
 }
 
 func (r *Router) getFromServer(srv pool.Server, key string) ([]byte, error) {
