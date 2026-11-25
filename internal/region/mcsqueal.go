@@ -10,6 +10,7 @@ import (
 	"context"
 	"log"
 
+	"github.com/dexisback/memecached/internal/observability"
 	"github.com/dexisback/memecached/internal/router"
 	"github.com/jackc/pgx/v5"
 )
@@ -19,26 +20,37 @@ type Mcsqueal struct {
 	poolName string
 	connStr  string // Postgres connection string
 	stop     chan struct{}
+	monitor  *observability.DeleteMonitor //1 in 1M check
 }
 
-func NewMcsqueal(routers []*router.Router, poolName, connStr string) *Mcsqueal {
+func NewMcsqueal(routers []*router.Router, poolName, connStr string, monitor *observability.DeleteMonitor) *Mcsqueal {
 	return &Mcsqueal{
 		routers:  routers,
 		poolName: poolName,
 		connStr:  connStr,
 		stop:     make(chan struct{}),
+		monitor:  monitor,
 	}
 }
 
 // connect to postgres and listen for notifications:
 func (m *Mcsqueal) Run(ctx context.Context) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	go func() {
+		select {
+		case <-m.stop:
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
 	conn, err := pgx.Connect(ctx, m.connStr)
 	if err != nil {
 		return err
 	}
 	defer conn.Close(ctx)
 
-	// Listen on the channel that the Postgres trigger will notify
 	_, err = conn.Exec(ctx, "LISTEN cache_invalidate")
 	if err != nil {
 		return err
@@ -47,29 +59,27 @@ func (m *Mcsqueal) Run(ctx context.Context) error {
 	log.Println("[mcsqueal] listening for Postgres invalidation events...")
 
 	for {
-		select {
-		case <-m.stop:
-			return nil
-		case <-ctx.Done():
-			return ctx.Err()
-		default:
-			// Block until a notification arrives
-			notification, err := conn.WaitForNotification(ctx)
-			if err != nil {
-				log.Printf("[mcsqueal] notification error: %v", err)
-				continue
+		notification, err := conn.WaitForNotification(ctx)
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil
 			}
+			log.Printf("[mcsqueal] notification error: %v", err)
+			continue
+		}
 
-			// Payload is the key (e.g., "user:42")
-			key := notification.Payload
-			log.Printf("[mcsqueal] invalidating key: %s", key)
+		key := notification.Payload
+		log.Printf("[mcsqueal] invalidating key: %s", key)
 
-			// Broadcast to all frontend routers
-			for _, r := range m.routers {
-				if err := r.Delete(m.poolName, key); err != nil {
-					log.Printf("[mcsqueal] delete %q failed: %v", key, err)
-				}
+		for _, r := range m.routers {
+			if err := r.Delete(m.poolName, key); err != nil {
+				log.Printf("[mcsqueal] delete %q failed: %v", key, err)
 			}
+		}
+
+		// 1-in-1M sample verify
+		if m.monitor != nil {
+			m.monitor.RecordDelete(key)
 		}
 	}
 }
