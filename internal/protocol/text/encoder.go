@@ -16,6 +16,10 @@ func NewWriter(out func([]byte) error) *Writer {
 	return &Writer{out: out}
 }
 
+func (w *Writer) WriteRaw(b []byte) error {
+	return w.out(b)
+}
+
 // WriteValue formats a succesful GET or GETS response
 func (w *Writer) WriteValue(cmd *Command, items []*store.Item) error {
 	var buf []byte

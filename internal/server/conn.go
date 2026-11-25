@@ -49,7 +49,7 @@ func (h *Handler) dispatch(cmd *text.Command, w *text.Writer) {
 	case "get", "gets":
 		items := make([]*store.Item, 0, len(cmd.Keys))
 		for _, k := range cmd.Keys {
-			it, ok := h.st.Get(k)
+			it, ok, _ := h.st.Get(k)
 			if ok {
 				items = append(items, it)
 			}
@@ -66,7 +66,7 @@ func (h *Handler) dispatch(cmd *text.Command, w *text.Writer) {
 	case "set", "add", "replace", "append", "prepend":
 		// We'll handle the different semantics (add/replace) later.
 		// For now, treat them all as a basic set.
-		err := h.st.Set(cmd.Key, cmd.Value, cmd.Flags, cmd.Exptime)
+		err := h.st.Set(cmd.Key, cmd.Value, cmd.Flags, cmd.Exptime, 0)
 		if err != nil {
 			w.WriteError("SERVER_ERROR " + err.Error())
 			return

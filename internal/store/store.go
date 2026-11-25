@@ -18,6 +18,10 @@ type Store struct {
 	lastDeleted map[string]time.Time
 }
 
+func (s *Store) AllocStats() (assigned int, max int) {
+	return s.alloc.Stats()
+}
+
 func NewStore(maxMem int) *Store {
 	alloc := slab.NewAllocator(maxMem)
 	lrus := make(map[int]*slab.ClassLRU)
