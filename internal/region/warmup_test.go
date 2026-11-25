@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dexisback/memecached/internal/observability"
 	"github.com/dexisback/memecached/internal/pool"
 	"github.com/dexisback/memecached/internal/router"
 	"github.com/dexisback/memecached/internal/store"
@@ -104,7 +105,7 @@ func TestWarmupGetPopulatesColdAndHoldOff(t *testing.T) {
 		"app": pool.NewWildcardPool("app", []pool.Server{warmSrv}),
 	}), 4)
 
-	st := store.NewStore(4 * 1024 * 1024)
+	st := store.NewStore(4*1024*1024, observability.NewRegistry())
 	w := NewWarmup(coldRouter, warmRouter, st, "app", time.Minute)
 
 	// Populate only warm cluster.
@@ -155,7 +156,7 @@ func TestWarmupTickDeactivationAndRaces(t *testing.T) {
 		"app": pool.NewWildcardPool("app", []pool.Server{warmSrv}),
 	}), 4)
 
-	st := store.NewStore(4 * 1024 * 1024)
+	st := store.NewStore(4*1024*1024, observability.NewRegistry())
 	w := NewWarmup(coldRouter, warmRouter, st, "app", 20*time.Millisecond)
 
 	// Concurrent Delete + LastDeleted + Get + Tick for -race verification.

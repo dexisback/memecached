@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/dexisback/memecached/internal/gutter"
+	"github.com/dexisback/memecached/internal/observability"
 	"github.com/dexisback/memecached/internal/pool"
 )
 
@@ -35,26 +36,37 @@ var (
 )
 
 type Router struct {
-	sm     *ServerMap
-	window chan struct{} //flow control for udp
+	sm *ServerMap
+	// window chan struct{} //flow control for udp
+	window *SlidingWindow
 	gutter *gutter.Gutter
 
 	//stats for warmup:
 	statMu sync.Mutex
 	hits   int64
 	misses int64
+
+	stats *observability.Registry
 }
 
-func NewRouter(sm *ServerMap, windowSize int) *Router {
+func NewRouter(sm *ServerMap, windowSize int, registries ...*observability.Registry) *Router {
 	if windowSize <= 0 {
 		windowSize = DefaultWindowSize
 	}
+	stats := observability.NewRegistry()
+	if len(registries) > 0 && registries[0] != nil {
+		stats = registries[0]
+	}
 	return &Router{
 		sm:     sm,
-		window: make(chan struct{}, windowSize),
+		window: NewSlidingWindow(windowSize),
 		gutter: gutter.New(0),
+		stats:  stats,
 	}
 }
+
+func (r *Router) acquire()             { r.window.Acquire() }
+func (r *Router) release(success bool) { r.window.Release(success) }
 
 // RecordHit is called when a get succeeds.
 func (r *Router) RecordHit() {
@@ -89,12 +101,6 @@ func (r *Router) Gutter() *gutter.Gutter {
 	return r.gutter
 }
 
-// takes a slot in the sliding window, blocking if full
-func (r *Router) acquire() { r.window <- struct{}{} }
-
-// free a slot
-func (r *Router) release() { <-r.window }
-
 func validateKey(key string) error {
 	if key == "" || strings.ContainsAny(key, " \t\r\n") {
 		return ErrInvalidKey
@@ -110,15 +116,17 @@ func (r *Router) Get(poolName, key, clientIP string) ([]byte, error) {
 	}
 	value, ok := res[key]
 	if !ok {
-		return nil, errors.New("miss")
+		return nil, ErrCacheMiss
 	}
 	return value, nil
 }
 
 // MultiGet groups keys by server and fetches each group through the DAG.
 func (r *Router) MultiGet(poolName string, keys []string, clientIP string) (map[string][]byte, error) {
+	stats := r.stats.Get(poolName)
 	groups, err := r.batchGroups(poolName, keys, clientIP)
 	if err != nil {
+		stats.Misses.Add(int64(len(keys)))
 		return nil, err
 	}
 
@@ -132,12 +140,23 @@ func (r *Router) MultiGet(poolName string, keys []string, clientIP string) (map[
 			Name: "fetch-" + srv.Addr,
 			Run: func(ctx context.Context) error {
 				r.acquire()
-				values, err := r.fetchBatch(srv, batch)
-				r.release()
-				if err != nil {
-					return err
+				values, fetchErr := r.fetchBatch(srv, batch)
+				r.release(fetchErr == nil)
+				if fetchErr != nil {
+					stats.Misses.Add(int64(len(batch)))
+					resultMu.Lock()
+					for _, key := range batch {
+						if value, ok := r.gutter.Get(key); ok {
+							result[key] = value
+							stats.Hits.Add(1)
+						}
+					}
+					resultMu.Unlock()
+					return nil
 				}
 
+				stats.Hits.Add(int64(len(values)))
+				stats.Misses.Add(int64(len(batch) - len(values)))
 				resultMu.Lock()
 				for key, value := range values {
 					result[key] = value
@@ -148,19 +167,17 @@ func (r *Router) MultiGet(poolName string, keys []string, clientIP string) (map[
 		})
 	}
 
-	if err := dag.Run(context.Background()); err != nil {
-		return nil, err
-	}
+	_ = dag.Run(context.Background())
 	return result, nil
 }
 
-func (r *Router) getFromServer(srv pool.Server, key string) ([]byte, error) {
+func (r *Router) getFromServer(srv pool.Server, key string) (value []byte, err error) {
 	if srv.Addr == "" || (srv.UDPPort <= 0 && srv.TCPPort <= 0) {
 		return nil, ErrNoServer
 	}
 
 	r.acquire() //take a slot in the sliding window
-	defer r.release()
+	defer func() { r.release(err == nil) }()
 
 	payload := buildGetRequest(key)
 
@@ -301,10 +318,9 @@ func (r *Router) forEachReplica(poolName, key string, fn func(pool.Server) error
 
 	r.gutter.Delete(key)
 
-	r.acquire()
-	defer r.release()
-
 	var firstErr error
+	r.acquire()
+	defer func() { r.release(firstErr == nil) }()
 	for _, srv := range servers {
 		if err := fn(srv); err != nil && firstErr == nil {
 			firstErr = err

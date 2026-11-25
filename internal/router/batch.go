@@ -32,15 +32,27 @@ func (r *Router) batchGroups(poolName string, keys []string, clientIP string) (m
 	return groups, nil
 }
 
-// fetchbatch sends one UDP request with all keys and parses the response
+// fetchBatch sends one GET request for all keys and parses the response.
 func (r *Router) fetchBatch(srv pool.Server, keys []string) (map[string][]byte, error) {
-	addr := net.JoinHostPort(srv.Addr, strconv.Itoa(srv.UDPPort))
-	conn, err := net.Dial("udp", addr)
+	network := "tcp"
+	port := srv.TCPPort
+	timeout := TCPTimeout
+	if srv.UDPPort > 0 {
+		network = "udp"
+		port = srv.UDPPort
+		timeout = UDPTimeout
+	}
+	if port <= 0 {
+		return nil, ErrNoServer
+	}
+
+	addr := net.JoinHostPort(srv.Addr, strconv.Itoa(port))
+	conn, err := net.DialTimeout(network, addr, timeout)
 	if err != nil {
 		return nil, err
 	}
 	defer conn.Close()
-	conn.SetDeadline(time.Now().Add(UDPTimeout))
+	_ = conn.SetDeadline(time.Now().Add(timeout))
 
 	var req bytes.Buffer
 	req.WriteString("get ")
@@ -50,8 +62,7 @@ func (r *Router) fetchBatch(srv pool.Server, keys []string) (map[string][]byte, 
 		return nil, err
 	}
 
-	//read response:
-	buf := make([]byte, 65535) // max UDP payload
+	buf := make([]byte, maxUDPDatagram)
 	n, err := conn.Read(buf)
 	if err != nil {
 		return nil, err

@@ -15,15 +15,15 @@ import (
 )
 
 type Handler struct {
-	st    *store.Store
-	reg   *observability.Registry
+	st *store.Store
+	// reg   *observability.Registry
 	stats *StatsHandler
 }
 
 func NewHandler(st *store.Store, reg *observability.Registry) *Handler {
 	return &Handler{
-		st:    st,
-		reg:   reg,
+		st: st,
+		// reg:   reg,
 		stats: NewStatsHandler(st, reg),
 	}
 }

@@ -1,0 +1,7 @@
+{
+
+  "servers": [
+    {"Addr": "127.0.0.1", "TCPPort": 11212, "UDPPort": 11212},
+    {"Addr": "127.0.0.1", "TCPPort": 11213, "UDPPort": 11213}
+  ]
+}

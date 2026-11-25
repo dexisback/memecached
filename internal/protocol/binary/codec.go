@@ -7,44 +7,6 @@ import (
 	"io"
 )
 
-const (
-	MagicRequest  = 0x80
-	MagicResponse = 0x81
-
-	// Opcodes
-	OpGet       = 0x00
-	OpSet       = 0x01
-	OpAdd       = 0x02
-	OpReplace   = 0x03
-	OpDelete    = 0x04
-	OpIncrement = 0x05
-	OpDecrement = 0x06
-	OpQuit      = 0x07
-	OpFlush     = 0x08
-	OpGetQ      = 0x09
-	OpNoop      = 0x0a
-	OpGetK      = 0x0c
-	OpGetKQ     = 0x0d
-	OpAppend    = 0x0e
-	OpPrepend   = 0x0f
-	OpTouch     = 0x1c
-	OpGAT       = 0x1d
-	OpGATQ      = 0x1e
-) //well this is how they do it in the og repo
-
-// Header is the exact 24-byte struct layout of a memcached binary packet.
-type Header struct {
-	Magic        uint8
-	Opcode       uint8
-	KeyLength    uint16
-	ExtrasLength uint8
-	DataType     uint8
-	VBucket      uint16
-	TotalBody    uint32
-	Opaque       uint32
-	CAS          uint64
-}
-
 var ErrBadMagic = errors.New("bad magic byte")
 
 func Parse(r io.Reader) (*Header, []byte, []byte, []byte, error) {

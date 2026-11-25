@@ -1,7 +1,3 @@
-//main entrypoint for a single memcached node.
-//parse flags into a Config, constructs the Store/Registry/Handler/Server
-//run until SIGINT/SIGTERM
-
 package main
 
 import (
@@ -33,13 +29,10 @@ func main() {
 		log.Fatalf("config: %v", err)
 	}
 
-	//build the observability registry ( passed to Store + Registry )
 	reg := observability.NewRegistry()
 
-	//build store:\
 	st := store.NewStore(cfg.MaxMemBytes, reg)
 
-	//start TTL sweeper
 	go func() {
 		ticker := time.NewTicker(1 * time.Second)
 		defer ticker.Stop()
@@ -62,7 +55,7 @@ func main() {
 		log.Fatalf("listen udp %s: %v", udpAddr, err)
 	}
 	log.Printf("memcached udp listening on %s", udpConn.LocalAddr())
-	_ = udpConn // TODO: UDP accept loop — see flag below
+	_ = udpConn
 
 	srv := server.New(handler, listener)
 	go func() {
