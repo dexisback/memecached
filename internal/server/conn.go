@@ -9,16 +9,23 @@ import (
 	"io"
 	"net"
 
+	"github.com/dexisback/memecached/internal/observability"
 	"github.com/dexisback/memecached/internal/protocol/text"
 	"github.com/dexisback/memecached/internal/store"
 )
 
 type Handler struct {
-	st *store.Store
+	st    *store.Store
+	reg   *observability.Registry
+	stats *StatsHandler
 }
 
-func NewHandler(st *store.Store) *Handler {
-	return &Handler{st: st}
+func NewHandler(st *store.Store, reg *observability.Registry) *Handler {
+	return &Handler{
+		st:    st,
+		reg:   reg,
+		stats: NewStatsHandler(st, reg),
+	}
 }
 
 // accept connections on the listener and spawn a goroutine per connection:
@@ -76,6 +83,12 @@ func (h *Handler) dispatch(cmd *text.Command, w *text.Writer) {
 	case "delete":
 		h.st.Delete(cmd.Key)
 		w.WriteDeleted(cmd)
+	case "stats":
+		arg := ""
+		if len(cmd.Key) > 0 {
+			arg = cmd.Key
+		}
+		h.stats.HandleStats(arg, w)
 
 	case "incr", "decr":
 		// We'll wire this up to store.Incr/Decr in the next step

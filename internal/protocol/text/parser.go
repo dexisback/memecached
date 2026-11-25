@@ -126,6 +126,14 @@ func Parse(r *bufio.Reader) (*Command, error) {
 		}
 		cmd.Key = parts[1]
 
+	case "stats":
+		if len(parts) > 2 {
+			return nil, ErrBadFormat
+		}
+		if len(parts) == 2 {
+			cmd.Key = parts[1]
+		}
+
 	case "incr", "decr":
 		if len(parts) != 3 {
 			return nil, ErrBadFormat

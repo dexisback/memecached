@@ -5,8 +5,15 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"log"
+	"net"
+	"os"
+	"os/signal"
+	"strconv"
+	"syscall"
+	"time"
 
 	"github.com/dexisback/memecached/internal/observability"
 	"github.com/dexisback/memecached/internal/server"
@@ -32,4 +39,50 @@ func main() {
 	//build store:\
 	st := store.NewStore(cfg.MaxMemBytes, reg)
 
+	//start TTL sweeper
+	go func() {
+		ticker := time.NewTicker(1 * time.Second)
+		defer ticker.Stop()
+		for range ticker.C {
+			st.Tick(time.Now().Unix())
+		}
+	}()
+
+	handler := server.NewHandler(st, reg)
+	addr := net.JoinHostPort(cfg.Addr, itoa(cfg.TCPPort))
+	listener, err := net.Listen("tcp", addr)
+	if err != nil {
+		log.Fatalf("listen tcp %s: %v", addr, err)
+	}
+	log.Printf("memcached listening on %s", listener.Addr())
+
+	udpAddr := net.JoinHostPort(cfg.Addr, itoa(cfg.UDPPort))
+	udpConn, err := net.ListenPacket("udp", udpAddr)
+	if err != nil {
+		log.Fatalf("listen udp %s: %v", udpAddr, err)
+	}
+	log.Printf("memcached udp listening on %s", udpConn.LocalAddr())
+	_ = udpConn // TODO: UDP accept loop — see flag below
+
+	srv := server.New(handler, listener)
+	go func() {
+		if err := srv.Start(); err != nil {
+			log.Fatalf("server error: %v", err)
+		}
+	}()
+	sigCh := make(chan os.Signal, 1)
+	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
+	<-sigCh
+	log.Println("shutting down...")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := srv.Shutdown(ctx); err != nil {
+		log.Printf("shutdown error: %v", err)
+	}
+	udpConn.Close()
+}
+
+func itoa(n int) string {
+	return strconv.Itoa(n)
 }
