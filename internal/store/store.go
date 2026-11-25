@@ -4,6 +4,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/dexisback/memecached/internal/observability"
 	"github.com/dexisback/memecached/internal/store/slab"
 	"github.com/dexisback/memecached/internal/store/transient"
 )
@@ -16,13 +17,14 @@ type Store struct {
 	tic         *transient.TIC
 	leases      *LeaseManager
 	lastDeleted map[string]time.Time
+	stats       *observability.Registry // <-- ADD
 }
 
 func (s *Store) AllocStats() (assigned int, max int) {
 	return s.alloc.Stats()
 }
 
-func NewStore(maxMem int) *Store {
+func NewStore(maxMem int, stats *observability.Registry) *Store {
 	alloc := slab.NewAllocator(maxMem)
 	lrus := make(map[int]*slab.ClassLRU)
 	for i := range slab.Classes {
@@ -35,6 +37,7 @@ func NewStore(maxMem int) *Store {
 		alloc:       alloc,
 		lrus:        lrus,
 		lastDeleted: make(map[string]time.Time),
+		stats:       stats,
 	}
 
 	s.tic = transient.New(s, time.Now().Unix())
@@ -188,6 +191,3 @@ func (s *Store) LastDeleted(key string) time.Time {
 }
 
 // AllocStats returns currently assigned memory and the configured memory limit.
-func (s *Store) AllocStats() (assigned int, max int) {
-	return s.alloc.Stats()
-}
