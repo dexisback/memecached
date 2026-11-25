@@ -1,3 +1,6 @@
+//Handler = "what to do with a single connection." Stateless-ish, testable without a real socket (pass it a net.Pipe())
+//Server = "the process-level concerns": accept loop, graceful shutdown, WaitGroup tracking, the listener
+
 package server
 
 import (
@@ -19,23 +22,9 @@ func NewHandler(st *store.Store) *Handler {
 }
 
 // accept connections on the listener and spawn a goroutine per connection:
-func (h *Handler) ServeTCP(l net.Listener) error {
-	for {
-		conn, err := l.Accept()
-		if err != nil {
-			return err
-		}
-		go h.handleConn(conn)
-	}
-}
-
-func (h *Handler) handleConn(conn net.Conn) {
+func (h *Handler) HandleConn(conn net.Conn) {
 	defer conn.Close()
-
-	// Buffer the reader and writer for performance
 	r := bufio.NewReader(conn)
-
-	// We wrap conn.Write in a closure so the text.Writer can call it
 	w := text.NewWriter(func(b []byte) error {
 		_, err := conn.Write(b)
 		return err
@@ -45,13 +34,11 @@ func (h *Handler) handleConn(conn net.Conn) {
 		cmd, err := text.Parse(r)
 		if err != nil {
 			if errors.Is(err, io.EOF) {
-				return // client disconnected cleanly
+				return
 			}
-			// Protocol error: tell the client and close the connection
 			w.WriteError("ERROR")
 			return
 		}
-
 		h.dispatch(cmd, w)
 	}
 }

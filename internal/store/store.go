@@ -182,3 +182,8 @@ func (s *Store) LastDeleted(key string) time.Time {
 	defer s.mu.RUnlock()
 	return s.lastDeleted[key]
 }
+
+// AllocStats returns currently assigned memory and the configured memory limit.
+func (s *Store) AllocStats() (assigned int, max int) {
+	return s.alloc.Stats()
+}
