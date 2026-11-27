@@ -1,0 +1,114 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  unit-test:
+    name: Unit tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.1'
+          cache: true
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Run unit tests with race detection
+        run: go test -race -v ./internal/...
+
+  integration-test:
+    name: Integration tests
+    runs-on: ubuntu-latest
+    needs: unit-test
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.1'
+          cache: true
+
+      - name: Build Docker images
+        run: |
+          if command -v docker-compose >/dev/null 2>&1; then
+            docker-compose build
+          else
+            docker compose build
+          fi
+
+      - name: Start cluster
+        run: |
+          if command -v docker-compose >/dev/null 2>&1; then
+            docker-compose up -d
+          else
+            docker compose up -d
+          fi
+
+      - name: Wait for PostgreSQL and mcrouter
+        shell: bash
+        run: |
+          set -euo pipefail
+          for attempt in {1..60}; do
+            postgres_ready=false
+            router_ready=false
+
+            if pg_isready -h 127.0.0.1 -p 5432 -U postgres >/dev/null 2>&1; then
+              postgres_ready=true
+            fi
+            if nc -z 127.0.0.1 11211 >/dev/null 2>&1; then
+              router_ready=true
+            fi
+
+            if [[ "$postgres_ready" == true && "$router_ready" == true ]]; then
+              exit 0
+            fi
+            sleep 2
+          done
+
+          echo "Timed out waiting for PostgreSQL on localhost:5432 or mcrouter on localhost:11211"
+          exit 1
+
+      - name: Run E2E tests
+        env:
+          ROUTER_ADDR: localhost:11211
+          POSTGRES_ADDR: localhost:5432
+          POSTGRES_URL: postgres://postgres:postgres@localhost:5432/memcache
+        run: go test -v ./test/e2e/...
+
+      - name: Tear down integration cluster
+        if: ${{ always() }}
+        run: |
+          if command -v docker-compose >/dev/null 2>&1; then
+            docker-compose down -v
+          else
+            docker compose down -v
+          fi
+
+  build:
+    name: Build binaries
+    runs-on: ubuntu-latest
+    needs: integration-test
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.1'
+          cache: true
+
+      - name: Build binaries
+        run: go build -v ./cmd/memcached ./cmd/mcrouter ./cmd/mcsqueal ./cmd/loadgen
