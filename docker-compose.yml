@@ -1,0 +1,58 @@
+version: "3.9"
+
+services:
+  postgres-master:
+    image: postgres:15
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: memcache
+    ports: ["5432:5432"]
+    volumes:
+      - ./init.sql:/docker-entrypoint-initdb.d/init.sql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 1s
+      timeout: 5s
+      retries: 10
+
+  postgres-replica:
+    image: postgres:15
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: memcache
+    ports: ["5433:5432"]
+    depends_on:
+      postgres-master:
+        condition: service_healthy
+
+  memcached-1:
+    build: .
+    command: ["./memcached", "-port", "11212"]
+    ports: ["11212:11212"]
+
+  memcached-2:
+    build: .
+    command: ["./memcached", "-port", "11213"]
+    ports: ["11213:11213"]
+
+  memcached-3:
+    build: .
+    command: ["./memcached", "-port", "11214"]
+    ports: ["11214:11214"]
+
+  mcrouter:
+    build: .
+    command: ["./mcrouter", "-port", "11211", "-config", "/app/topology.json"]
+    ports: ["11211:11211"]
+    depends_on: [memcached-1, memcached-2, memcached-3]
+
+  mcsqueal:
+    build: .
+    command: ["./mcsqueal", "-db", "postgres://postgres:postgres@postgres-master:5432/memcache", "-routers", "mcrouter:11211"]
+    depends_on:
+      postgres-master:
+        condition: service_healthy
+      mcrouter:
+        condition: service_started

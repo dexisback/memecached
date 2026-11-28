@@ -1,7 +1,7 @@
 {
-
   "servers": [
-    {"Addr": "127.0.0.1", "TCPPort": 11212, "UDPPort": 11212},
-    {"Addr": "127.0.0.1", "TCPPort": 11213, "UDPPort": 11213}
+    {"addr": "memcached-1", "tcpPort": 11212, "udpPort": 11212},
+    {"addr": "memcached-2", "tcpPort": 11213, "udpPort": 11213},
+    {"addr": "memcached-3", "tcpPort": 11214, "udpPort": 11214}
   ]
 }

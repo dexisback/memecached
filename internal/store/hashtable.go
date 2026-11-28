@@ -49,21 +49,22 @@ func (ht *HashTable) bucketIndex(key string) uint32 {
 func (ht *HashTable) Get(key string) *Item {
 	ht.mu.RLock()
 	b := &ht.buckets[ht.bucketIndex(key)]
-	ht.mu.RUnlock()
-
 	b.mu.RLock()
 	it := b.m[key]
 	b.mu.RUnlock()
+	ht.mu.RUnlock()
 	return it
 }
 
 // Set inserts or replaces. Returns the previous item if any.
 func (ht *HashTable) Set(key string, it *Item) *Item {
+	ht.mu.RLock()
 	b := &ht.buckets[ht.bucketIndex(key)]
 	b.mu.Lock()
 	prev := b.m[key]
 	b.m[key] = it
 	b.mu.Unlock()
+	ht.mu.RUnlock()
 
 	if prev == nil {
 		ht.maybeGrow()
@@ -73,12 +74,14 @@ func (ht *HashTable) Set(key string, it *Item) *Item {
 
 // delete removes key. returns the removed item, or nil
 func (ht *HashTable) Delete(key string) *Item {
+	ht.mu.RLock()
 	b := &ht.buckets[ht.bucketIndex(key)]
 	b.mu.Lock()
 
 	prev := b.m[key]
 	delete(b.m, key)
 	b.mu.Unlock()
+	ht.mu.RUnlock()
 
 	if prev != nil {
 		ht.dec() //decrement the val
