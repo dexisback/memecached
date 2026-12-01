@@ -1,6 +1,7 @@
 package store
 
 import (
+	"errors"
 	"sync"
 	"time"
 
@@ -8,6 +9,8 @@ import (
 	"github.com/dexisback/memecached/internal/store/slab"
 	"github.com/dexisback/memecached/internal/store/transient"
 )
+
+var ErrKeyExists = errors.New("key exists")
 
 type Store struct {
 	mu          sync.RWMutex
@@ -159,6 +162,78 @@ func (s *Store) Set(key string, val []byte, flags uint32, exptime int64, leaseTo
 	}
 
 	return nil
+}
+
+func (s *Store) Touch(key string, exptime int64) error {
+	it := s.ht.Get(key)
+	now := time.Now().Unix()
+	if it == nil || it.Expired(now) {
+		return ErrNotFound
+	}
+
+	it.Lock.Lock()
+	it.Exp = exptime
+	it.Touch(now)
+	it.Lock.Unlock()
+
+	ttl := exptime - now
+	if ttl > 0 {
+		s.tic.Insert(now, ttl, key)
+	}
+	return nil
+}
+
+func (s *Store) Add(key string, val []byte, flags uint32, exptime int64, leaseToken uint64) error {
+	if s.ht.Get(key) != nil {
+		return ErrKeyExists
+	}
+	return s.Set(key, val, flags, exptime, leaseToken)
+}
+
+func (s *Store) Replace(key string, val []byte, flags uint32, exptime int64, leaseToken uint64) error {
+	if s.ht.Get(key) == nil {
+		return ErrNotFound
+	}
+	return s.Set(key, val, flags, exptime, leaseToken)
+}
+
+func (s *Store) Append(key string, val []byte) error {
+	it := s.ht.Get(key)
+	if it == nil {
+		return ErrNotFound
+	}
+	it.Lock.Lock()
+	it.Value = append(it.Value, val...)
+	it.CAS++
+	it.Lock.Unlock()
+	return nil
+}
+
+func (s *Store) Prepend(key string, val []byte) error {
+	it := s.ht.Get(key)
+	if it == nil {
+		return ErrNotFound
+	}
+	it.Lock.Lock()
+	value := make([]byte, 0, len(val)+len(it.Value))
+	value = append(value, val...)
+	value = append(value, it.Value...)
+	it.Value = value
+	it.CAS++
+	it.Lock.Unlock()
+	return nil
+}
+
+func (s *Store) Incr(key string, delta uint64) (uint64, error) {
+	return s.ht.Incr(key, delta)
+}
+
+func (s *Store) Decr(key string, delta uint64) (uint64, error) {
+	return s.ht.Decr(key, delta)
+}
+
+func (s *Store) CASSet(key string, token uint64, val []byte) error {
+	return s.ht.CASSet(key, token, val)
 }
 
 func (s *Store) Delete(key string) {

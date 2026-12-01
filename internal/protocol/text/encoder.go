@@ -92,6 +92,10 @@ func (w *Writer) WriteNumber(cmd *Command, n uint64) error {
 	return w.out(buf)
 }
 
+func (w *Writer) WriteWait() error {
+	return w.out([]byte("WAIT\r\n"))
+}
+
 func (w *Writer) WriteError(msg string) error {
 	return w.out([]byte(msg + "\r\n"))
 }
