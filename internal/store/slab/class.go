@@ -12,7 +12,7 @@ const (
 	ChunkSizeMin = 64
 	ChunkSizeMax = 1024 * 1024 //items bigger than 1Mb are not slab allocated
 	GrowthFactor = 1.07
-	SlabSize     = 1024 * 1025 //slab size is of one slab (1MB)
+	SlabSize     = 1024 * 1024 //slab size is of one slab (1MB)
 )
 
 type Class struct {

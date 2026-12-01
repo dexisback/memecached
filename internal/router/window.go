@@ -67,7 +67,7 @@ func (w *SlidingWindow) Release(success bool) {
 		w.failures++
 		w.successes = 0
 		if w.failures >= ShrinkThreshold && w.limit > w.minLimit {
-			w.limit = w.limit * (3 / 4) //multiplicative decrease, damn TIL
+			w.limit = int(float64(w.limit) * 0.75)
 			w.failures = 0
 		}
 	}

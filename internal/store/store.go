@@ -95,20 +95,30 @@ func (s *Store) Set(key string, val []byte, flags uint32, exptime int64, leaseTo
 	// 1. allocate memory
 	chunk := s.alloc.Alloc(len(val))
 	if chunk == nil {
-		// out of memory — try to evict
 		c := slab.ClassForSize(len(val))
 		if c == nil {
 			return ErrTooLarge
 		}
-		evicted, ok := s.lrus[c.ID].EvictOne()
-		if !ok {
-			return ErrOutOfMemory
+
+		// 1. Try to steal a slab from another class (adaptive reassignment)
+		donorID := s.alloc.StealFrom(c.ID, s.lrus)
+		if donorID != 0 {
+			s.alloc.MoveSlab(donorID, c.ID)
+			chunk = s.alloc.Alloc(len(val))
 		}
-		s.ht.Delete(evicted.Key())
-		// retry alloc
-		chunk = s.alloc.Alloc(len(val))
+
+		// 2. If still no memory, evict from our own LRU
 		if chunk == nil {
-			return ErrOutOfMemory
+			evicted, ok := s.lrus[c.ID].EvictOne()
+			if !ok {
+				return ErrOutOfMemory
+			}
+			s.ht.Delete(evicted.Key())
+			// retry alloc
+			chunk = s.alloc.Alloc(len(val))
+			if chunk == nil {
+				return ErrOutOfMemory
+			}
 		}
 	}
 
