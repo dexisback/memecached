@@ -9,6 +9,7 @@ import (
 	"net"
 	"os"
 	"os/signal"
+	"sort"
 	"strconv"
 	"syscall"
 	"time"
@@ -142,6 +143,26 @@ func main() {
 						} else {
 							w.WriteDeleted(cmd)
 						}
+					case "stats":
+						stats := make(map[string]int64)
+						for _, backend := range []*router.Router{r, primaryRegion.Router} {
+							values, err := backend.BackendStats("wildcard")
+							if err != nil {
+								continue
+							}
+							for name, value := range values {
+								stats[name] += value
+							}
+						}
+						names := make([]string, 0, len(stats))
+						for name := range stats {
+							names = append(names, name)
+						}
+						sort.Strings(names)
+						for _, name := range names {
+							w.WriteError("STAT " + name + " " + strconv.FormatInt(stats[name], 10))
+						}
+						w.WriteError("END")
 					default:
 						w.WriteError("ERROR")
 					}

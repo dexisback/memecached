@@ -11,6 +11,7 @@ import (
 	"bytes"
 	"errors"
 	"io"
+	"log"
 	"net"
 	"strconv"
 	"strings"
@@ -138,6 +139,7 @@ func (r *Router) pickServer(
 	if srv.Addr == "" {
 		return pool.Server{}, ErrNoServer
 	}
+	log.Printf("[mcrouter] key=%q pool=%s -> %s:%d", key, poolName, srv.Addr, srv.TCPPort)
 
 	return srv, nil
 }

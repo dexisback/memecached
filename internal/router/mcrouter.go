@@ -395,6 +395,70 @@ func (r *Router) Delete(poolName, key string) error {
 	})
 }
 
+func (r *Router) BackendStats(poolName string) (map[string]int64, error) {
+	p := r.sm.Get(poolName)
+	if p == nil {
+		return nil, ErrPoolNotFound
+	}
+	provider, ok := p.(interface{ Servers() []pool.Server })
+	if !ok {
+		return nil, ErrNoServer
+	}
+	result := make(map[string]int64)
+	var firstErr error
+	for _, srv := range provider.Servers() {
+		stats, err := fetchBackendStats(srv)
+		if err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		for name, value := range stats {
+			result[name] += value
+		}
+	}
+	if len(result) == 0 && firstErr != nil {
+		return nil, firstErr
+	}
+	return result, nil
+}
+
+func fetchBackendStats(srv pool.Server) (map[string]int64, error) {
+	if srv.Addr == "" || srv.TCPPort <= 0 {
+		return nil, ErrNoServer
+	}
+	addr := net.JoinHostPort(srv.Addr, strconv.Itoa(srv.TCPPort))
+	conn, err := net.DialTimeout("tcp", addr, TCPTimeout)
+	if err != nil {
+		return nil, err
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(TCPTimeout))
+	if _, err := conn.Write([]byte("stats\r\n")); err != nil {
+		return nil, err
+	}
+	result := make(map[string]int64)
+	reader := bufio.NewReader(conn)
+	for {
+		line, err := reader.ReadString('\n')
+		if err != nil {
+			return nil, err
+		}
+		fields := strings.Fields(line)
+		if len(fields) == 1 && fields[0] == "END" {
+			return result, nil
+		}
+		if len(fields) != 3 || fields[0] != "STAT" {
+			continue
+		}
+		value, err := strconv.ParseInt(fields[2], 10, 64)
+		if err == nil {
+			result[fields[1]] += value
+		}
+	}
+}
+
 func (r *Router) forEachReplica(poolName, key string, fn func(pool.Server) error) error {
 	if err := validateKey(key); err != nil {
 		return err

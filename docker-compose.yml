@@ -92,7 +92,8 @@ services:
       retries: 15
       start_period: 2s
 
-  mcrouter:
+  # NEW: Frontend Router
+  mcrouter-frontend:
     build: .
     command: ["./mcrouter", "-port", "11211", "-config", "/app/topology.json"]
     ports: ["11211:11211"]
@@ -103,12 +104,6 @@ services:
         condition: service_healthy
       memcached-3:
         condition: service_healthy
-      memcached-4:
-        condition: service_healthy
-      memcached-5:
-        condition: service_healthy
-      memcached-6:
-        condition: service_healthy
     healthcheck:
       test: ["CMD-SHELL", "nc -z 127.0.0.1 11211"]
       interval: 1s
@@ -116,11 +111,40 @@ services:
       retries: 15
       start_period: 2s
 
+  # NEW: Master Router
+  mcrouter-master:
+    build: .
+    command: ["./mcrouter", "-port", "11220", "-config", "/app/topology.json"]
+    ports: ["11220:11220"]
+    depends_on:
+      memcached-4:
+        condition: service_healthy
+      memcached-5:
+        condition: service_healthy
+      memcached-6:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "nc -z 127.0.0.1 11220"]
+      interval: 1s
+      timeout: 2s
+      retries: 15
+      start_period: 2s
+
+  # NEW: Load Generator
+  loadgen:
+    build: .
+    command: ["./loadgen", "-addr", "mcrouter-frontend:11211", "-n", "10000", "-c", "100", "-mode", "mixed", "-keys", "500"]
+    depends_on:
+      mcrouter-frontend:
+        condition: service_healthy
+
   mcsqueal:
     build: .
-    command: ["./mcsqueal", "-db", "postgres://postgres:postgres@postgres-master:5432/memcache", "-routers", "mcrouter:11211"]
+    command: ["./mcsqueal", "-db", "postgres://postgres:postgres@postgres-master:5432/memcache", "-routers", "mcrouter-frontend:11211,mcrouter-master:11220"]
     depends_on:
       postgres-master:
         condition: service_healthy
-      mcrouter:
+      mcrouter-frontend:
+        condition: service_healthy
+      mcrouter-master:
         condition: service_healthy
