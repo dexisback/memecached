@@ -63,6 +63,7 @@ jobs:
           for attempt in {1..60}; do
             postgres_ready=false
             router_ready=false
+            mcsqueal_ready=false
 
             if pg_isready -h 127.0.0.1 -p 5432 -U postgres >/dev/null 2>&1; then
               postgres_ready=true
@@ -70,14 +71,31 @@ jobs:
             if nc -z 127.0.0.1 11211 >/dev/null 2>&1; then
               router_ready=true
             fi
+            # PostgreSQL notifications are delivered only after mcsqueal has
+            # successfully issued LISTEN. Waiting for the process alone is
+            # not enough: the E2E test could otherwise write the row first
+            # and permanently lose the notification.
+            if command -v docker-compose >/dev/null 2>&1; then
+              mcsqueal_logs="$(docker-compose logs --no-color mcsqueal 2>/dev/null || true)"
+            else
+              mcsqueal_logs="$(docker compose logs --no-color mcsqueal 2>/dev/null || true)"
+            fi
+            if grep -Fq '[mcsqueal] listening for Postgres invalidation events' <<<"$mcsqueal_logs"; then
+              mcsqueal_ready=true
+            fi
 
-            if [[ "$postgres_ready" == true && "$router_ready" == true ]]; then
+            if [[ "$postgres_ready" == true && "$router_ready" == true && "$mcsqueal_ready" == true ]]; then
               exit 0
             fi
             sleep 2
           done
 
-          echo "Timed out waiting for PostgreSQL on localhost:5432 or mcrouter on localhost:11211"
+          echo "Timed out waiting for PostgreSQL on localhost:5432, mcrouter on localhost:11211, or mcsqueal LISTEN readiness"
+          if command -v docker-compose >/dev/null 2>&1; then
+            docker-compose logs --no-color mcsqueal || true
+          else
+            docker compose logs --no-color mcsqueal || true
+          fi
           exit 1
 
       - name: Run E2E tests
