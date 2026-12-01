@@ -1,5 +1,3 @@
-version: "3.9"
-
 services:
   postgres-master:
     image: postgres:15
@@ -11,10 +9,11 @@ services:
     volumes:
       - ./init.sql:/docker-entrypoint-initdb.d/init.sql
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      test: ["CMD-SHELL", "pg_isready -U postgres -d memcache -h 127.0.0.1"]
       interval: 1s
       timeout: 5s
       retries: 10
+      start_period: 5s
 
   postgres-replica:
     image: postgres:15

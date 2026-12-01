@@ -56,10 +56,16 @@ jobs:
             docker compose up -d
           fi
 
-      - name: Wait for PostgreSQL and mcrouter
+      - name: Wait for PostgreSQL, mcrouter, and mcsqueal
         shell: bash
         run: |
           set -euo pipefail
+          if command -v docker-compose >/dev/null 2>&1; then
+            compose=(docker-compose)
+          else
+            compose=(docker compose)
+          fi
+
           for attempt in {1..60}; do
             postgres_ready=false
             router_ready=false
@@ -75,10 +81,18 @@ jobs:
             # successfully issued LISTEN. Waiting for the process alone is
             # not enough: the E2E test could otherwise write the row first
             # and permanently lose the notification.
-            if command -v docker-compose >/dev/null 2>&1; then
-              mcsqueal_logs="$(docker-compose logs --no-color mcsqueal 2>/dev/null || true)"
-            else
-              mcsqueal_logs="$(docker compose logs --no-color mcsqueal 2>/dev/null || true)"
+            mcsqueal_id="$("${compose[@]}" ps -q mcsqueal 2>/dev/null || true)"
+            mcsqueal_state=""
+            if [[ -n "$mcsqueal_id" ]]; then
+              mcsqueal_state="$(docker inspect -f '{{.State.Status}}' "$mcsqueal_id" 2>/dev/null || true)"
+            fi
+            mcsqueal_logs="$("${compose[@]}" logs --no-color mcsqueal 2>/dev/null || true)"
+
+            if [[ "$mcsqueal_state" == "exited" || "$mcsqueal_state" == "dead" ]]; then
+              echo "mcsqueal stopped before becoming ready (state: $mcsqueal_state)"
+              "${compose[@]}" ps
+              "${compose[@]}" logs --no-color postgres-master mcsqueal || true
+              exit 1
             fi
             if grep -Fq '[mcsqueal] listening for Postgres invalidation events' <<<"$mcsqueal_logs"; then
               mcsqueal_ready=true
@@ -91,11 +105,8 @@ jobs:
           done
 
           echo "Timed out waiting for PostgreSQL on localhost:5432, mcrouter on localhost:11211, or mcsqueal LISTEN readiness"
-          if command -v docker-compose >/dev/null 2>&1; then
-            docker-compose logs --no-color mcsqueal || true
-          else
-            docker compose logs --no-color mcsqueal || true
-          fi
+          "${compose[@]}" ps
+          "${compose[@]}" logs --no-color postgres-master mcsqueal || true
           exit 1
 
       - name: Run E2E tests
