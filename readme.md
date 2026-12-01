@@ -58,5 +58,6 @@ make test         # vet, unit tests, and E2E tests
 
 The CI workflow in `.github/workflows/ci.yml` runs validation, the Docker integration cluster, E2E tests, and binary builds on pushes and pull requests targeting `main`.
 
+---
 
 built with love by amaan/dextertwts/amaanworks <3

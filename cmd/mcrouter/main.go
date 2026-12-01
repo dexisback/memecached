@@ -126,8 +126,22 @@ func main() {
 							w.WriteStored(cmd)
 						}
 					case "delete":
-						r.Delete("wildcard", cmd.Key)
-						w.WriteDeleted(cmd)
+						var deleteErr error
+						// A frontend miss falls back to the master region, so an
+						// invalidation must remove every cached copy. Deleting only
+						// from the local router leaves stale master data available to
+						// warmup and makes the key appear to survive invalidation.
+						if err := r.Delete("wildcard", cmd.Key); err != nil {
+							deleteErr = err
+						}
+						if err := primaryRegion.Router.Delete("wildcard", cmd.Key); err != nil && deleteErr == nil {
+							deleteErr = err
+						}
+						if deleteErr != nil {
+							w.WriteError("SERVER_ERROR " + deleteErr.Error())
+						} else {
+							w.WriteDeleted(cmd)
+						}
 					default:
 						w.WriteError("ERROR")
 					}

@@ -63,16 +63,34 @@ services:
     build: .
     command: ["./memcached", "-port", "11215", "-udp-port", "11215"]
     expose: ["11215"]
+    healthcheck:
+      test: ["CMD-SHELL", "printf 'get __health__\\r\\n' | nc -u -w 1 127.0.0.1 11215 | grep -Eq '^(END|LEASE|VALUE|WAIT)'"]
+      interval: 1s
+      timeout: 5s
+      retries: 15
+      start_period: 2s
 
   memcached-5:
     build: .
     command: ["./memcached", "-port", "11216", "-udp-port", "11216"]
     expose: ["11216"]
+    healthcheck:
+      test: ["CMD-SHELL", "printf 'get __health__\\r\\n' | nc -u -w 1 127.0.0.1 11216 | grep -Eq '^(END|LEASE|VALUE|WAIT)'"]
+      interval: 1s
+      timeout: 5s
+      retries: 15
+      start_period: 2s
 
   memcached-6:
     build: .
     command: ["./memcached", "-port", "11217", "-udp-port", "11217"]
     expose: ["11217"]
+    healthcheck:
+      test: ["CMD-SHELL", "printf 'get __health__\\r\\n' | nc -u -w 1 127.0.0.1 11217 | grep -Eq '^(END|LEASE|VALUE|WAIT)'"]
+      interval: 1s
+      timeout: 5s
+      retries: 15
+      start_period: 2s
 
   mcrouter:
     build: .
@@ -86,11 +104,11 @@ services:
       memcached-3:
         condition: service_healthy
       memcached-4:
-        condition: service_started
+        condition: service_healthy
       memcached-5:
-        condition: service_started
+        condition: service_healthy
       memcached-6:
-        condition: service_started
+        condition: service_healthy
     healthcheck:
       test: ["CMD-SHELL", "nc -z 127.0.0.1 11211"]
       interval: 1s
