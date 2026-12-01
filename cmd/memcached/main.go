@@ -55,7 +55,7 @@ func main() {
 		log.Fatalf("listen udp %s: %v", udpAddr, err)
 	}
 	log.Printf("memcached udp listening on %s", udpConn.LocalAddr())
-	_ = udpConn
+	go serveUDP(handler, udpConn)
 
 	srv := server.New(handler, listener)
 	go func() {
@@ -78,4 +78,32 @@ func main() {
 
 func itoa(n int) string {
 	return strconv.Itoa(n)
+}
+
+func serveUDP(handler *server.Handler, conn net.PacketConn) {
+	buf := make([]byte, 64*1024)
+	for {
+		n, addr, err := conn.ReadFrom(buf)
+		if err != nil {
+			return
+		}
+
+		packet := append([]byte(nil), buf[:n]...)
+		go func(packet []byte, addr net.Addr) {
+			client, serverConn := net.Pipe()
+			defer client.Close()
+
+			go handler.HandleConn(serverConn)
+			if _, err := client.Write(packet); err != nil {
+				serverConn.Close()
+				return
+			}
+
+			response := make([]byte, 64*1024)
+			if n, err := client.Read(response); err == nil {
+				_, _ = conn.WriteTo(response[:n], addr)
+			}
+			serverConn.Close()
+		}(packet, addr)
+	}
 }
