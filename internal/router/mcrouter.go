@@ -124,6 +124,7 @@ func (r *Router) Get(poolName, key, clientIP string) ([]byte, error) {
 // MultiGet groups keys by server and fetches each group through the DAG.
 func (r *Router) MultiGet(poolName string, keys []string, clientIP string) (map[string][]byte, error) {
 	stats := r.stats.Get(poolName)
+	configuredPool := r.sm.Get(poolName)
 	groups, err := r.batchGroups(poolName, keys, clientIP)
 	if err != nil {
 		stats.Misses.Add(int64(len(keys)))
@@ -153,6 +154,38 @@ func (r *Router) MultiGet(poolName string, keys []string, clientIP string) (map[
 					}
 					resultMu.Unlock()
 					return nil
+				}
+
+				// Regional pools keep a second copy in the primary region. A local
+				// cache miss is not a transport failure, so try that copy before
+				// consulting the gutter (which is reserved for failed backends).
+				if regional, ok := configuredPool.(interface {
+					Primary(string, string) pool.Server
+				}); ok && len(values) < len(batch) {
+					missing := make([]string, 0, len(batch)-len(values))
+					for _, key := range batch {
+						if _, found := values[key]; !found {
+							missing = append(missing, key)
+						}
+					}
+
+					primaryGroups := make(map[pool.Server][]string)
+					for _, key := range missing {
+						primary := regional.Primary(clientIP, key)
+						if primary.Addr != "" {
+							primaryGroups[primary] = append(primaryGroups[primary], key)
+						}
+					}
+					for primary, primaryKeys := range primaryGroups {
+						r.acquire()
+						primaryValues, primaryErr := r.fetchBatch(primary, primaryKeys)
+						r.release(primaryErr == nil)
+						if primaryErr == nil {
+							for key, value := range primaryValues {
+								values[key] = value
+							}
+						}
+					}
 				}
 
 				stats.Hits.Add(int64(len(values)))

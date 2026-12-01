@@ -229,8 +229,8 @@ func TestParseErrors(t *testing.T) {
 	})
 
 	t.Run("unknown command", func(t *testing.T) {
-		_, err := Parse(bufio.NewReader(strings.NewReader("stats\r\n")))
-		if err == nil || !strings.Contains(err.Error(), "unknown command: stats") {
+		_, err := Parse(bufio.NewReader(strings.NewReader("flush_all\r\n")))
+		if err == nil || !strings.Contains(err.Error(), "unknown command: flush_all") {
 			t.Fatalf("got %v, want unknown command error", err)
 		}
 	})
