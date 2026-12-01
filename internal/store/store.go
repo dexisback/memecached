@@ -42,6 +42,7 @@ func NewStore(maxMem int, stats *observability.Registry) *Store {
 		lastDeleted: make(map[string]time.Time),
 		stats:       stats,
 	}
+	s.ht.stats = stats
 
 	s.tic = transient.New(s, time.Now().Unix())
 	s.leases = NewLeaseManager()
@@ -160,6 +161,11 @@ func (s *Store) Set(key string, val []byte, flags uint32, exptime int64, leaseTo
 	if ttl > 0 {
 		s.tic.Insert(time.Now().Unix(), ttl, key)
 	}
+	if s.stats != nil {
+		st := s.stats.Get("global")
+		st.Items.Add(1)
+		st.Bytes.Add(int64(len(val)))
+	}
 
 	return nil
 }
@@ -256,6 +262,11 @@ func (s *Store) deleteItem(key string, recordHoldOff bool) {
 	it := s.ht.Delete(key)
 	if it == nil {
 		return
+	}
+	if s.stats != nil {
+		st := s.stats.Get("global")
+		st.Items.Add(-1)
+		st.Bytes.Add(-int64(len(it.Value)))
 	}
 	s.alloc.Free(it.Chunk())
 	c := slab.ClassForSize(it.Size())

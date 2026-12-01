@@ -3,6 +3,8 @@ package store
 import (
 	"hash/fnv"
 	"sync"
+
+	"github.com/dexisback/memecached/internal/observability"
 )
 
 //does smth with "items"
@@ -25,6 +27,7 @@ type HashTable struct {
 	buckets []bucket
 	count   int64
 	locks   *itemLocks
+	stats   *observability.Registry
 }
 
 func NewHashTable() *HashTable {

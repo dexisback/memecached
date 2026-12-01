@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"encoding/json"
 	"flag"
 	"log"
@@ -8,11 +9,11 @@ import (
 	"os"
 	"os/signal"
 	"strconv"
-	"strings"
 	"syscall"
 
 	"github.com/dexisback/memecached/internal/observability"
 	"github.com/dexisback/memecached/internal/pool"
+	"github.com/dexisback/memecached/internal/protocol/text"
 	"github.com/dexisback/memecached/internal/router"
 )
 
@@ -37,7 +38,10 @@ func main() {
 	}
 
 	pools := map[string]pool.Pool{
-		"wildcard": pool.NewWildcardPool("wildcard", topology.Servers),
+		"wildcard":   pool.NewWildcardPool("wildcard", topology.Servers),
+		"app":        pool.NewAppPool("app", topology.Servers),
+		"replicated": pool.NewReplicatedPool("replicated", topology.Servers, 2),
+		"regional":   pool.NewRegionalPool("regional", topology.Servers, topology.Servers),
 	}
 	sm := router.NewServerMap(pools)
 
@@ -57,7 +61,38 @@ func main() {
 			if err != nil {
 				return
 			}
-			go handleClient(conn, r)
+			go func(c net.Conn) {
+				defer c.Close()
+				rd := bufio.NewReader(c)
+				w := text.NewWriter(func(b []byte) error { _, err := c.Write(b); return err })
+				for {
+					cmd, err := text.Parse(rd)
+					if err != nil {
+						return
+					}
+					switch cmd.Op {
+					case "get", "gets":
+						res, err := r.MultiGet("wildcard", cmd.Keys, c.RemoteAddr().String())
+						if err != nil {
+							w.WriteError("SERVER_ERROR " + err.Error())
+							continue
+						}
+						w.WriteValues(cmd, res)
+					case "set", "add", "replace":
+						err := r.Set("wildcard", cmd.Key, cmd.Value)
+						if err != nil {
+							w.WriteError("SERVER_ERROR " + err.Error())
+						} else {
+							w.WriteStored(cmd)
+						}
+					case "delete":
+						r.Delete("wildcard", cmd.Key)
+						w.WriteDeleted(cmd)
+					default:
+						w.WriteError("ERROR")
+					}
+				}
+			}(conn)
 		}
 	}()
 	sigCh := make(chan os.Signal, 1)
@@ -65,43 +100,4 @@ func main() {
 	<-sigCh
 	log.Println("shutting down mcrouter...")
 	listener.Close()
-}
-
-func handleClient(conn net.Conn, r *router.Router) {
-	defer conn.Close()
-	buf := make([]byte, 4096)
-	for {
-		n, err := conn.Read(buf)
-		if err != nil {
-			return
-		}
-
-		line := string(buf[:n])
-		if len(line) > 4 && line[:4] == "get " {
-			key := line[4 : len(line)-2]
-			val, err := r.Get("wildcard", key, conn.RemoteAddr().String())
-			if err != nil {
-				conn.Write([]byte("END\r\n"))
-			} else {
-				resp := "VALUE " + key + " 0 " + strconv.Itoa(len(val)) + "\r\n" + string(val) + "\r\nEND\r\n"
-				conn.Write([]byte(resp))
-			}
-		} else if len(line) > 4 && line[:4] == "set " {
-			parts := strings.SplitN(line[4:], " ", 2)
-			if len(parts) == 2 {
-				key := parts[0]
-				val := strings.TrimRight(parts[1], "\r\n")
-				err := r.Set("wildcard", key, []byte(val))
-				if err != nil {
-					conn.Write([]byte("SERVER_ERROR " + err.Error() + "\r\n"))
-				} else {
-					conn.Write([]byte("STORED\r\n"))
-				}
-			} else {
-				conn.Write([]byte("ERROR\r\n"))
-			}
-		} else {
-			conn.Write([]byte("ERROR\r\n"))
-		}
-	}
 }

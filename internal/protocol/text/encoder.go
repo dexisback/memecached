@@ -48,6 +48,28 @@ func (w *Writer) WriteValue(cmd *Command, items []*store.Item) error {
 	return w.out(buf)
 }
 
+func (w *Writer) WriteValues(cmd *Command, values map[string][]byte) error {
+	var buf []byte
+	for _, key := range cmd.Keys {
+		value, ok := values[key]
+		if !ok {
+			continue
+		}
+		buf = append(buf, "VALUE "...)
+		buf = append(buf, key...)
+		buf = append(buf, " 0 "...)
+		buf = strconv.AppendInt(buf, int64(len(value)), 10)
+		if cmd.Op == "gets" {
+			buf = append(buf, " 0"...)
+		}
+		buf = append(buf, "\r\n"...)
+		buf = append(buf, value...)
+		buf = append(buf, "\r\n"...)
+	}
+	buf = append(buf, "END\r\n"...)
+	return w.out(buf)
+}
+
 func (w *Writer) WriteStored(cmd *Command) error {
 	if cmd.NoReply {
 		return nil

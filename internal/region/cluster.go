@@ -2,6 +2,9 @@
 package region
 
 import (
+	"context"
+
+	"github.com/dexisback/memecached/internal/crossregion"
 	"github.com/dexisback/memecached/internal/observability"
 	"github.com/dexisback/memecached/internal/pool"
 	"github.com/dexisback/memecached/internal/router"
@@ -23,6 +26,7 @@ type Region struct {
 	Storage   []*StorageCluster
 	ServerMap *router.ServerMap
 	Router    *router.Router
+	Master    *crossregion.MasterRegion
 }
 
 func NewRegion(name string, frontends []*Frontend, storage []*StorageCluster, windowSize int, reg *observability.Registry) *Region { // FIX: reg is now a pointer
@@ -39,6 +43,8 @@ func NewRegion(name string, frontends []*Frontend, storage []*StorageCluster, wi
 
 	sm := router.NewServerMap(pools)
 	r := router.NewRouter(sm, windowSize, reg)
+	master := crossregion.NewMasterRegion(r, nil, "wildcard")
+	go master.Run(context.Background())
 
 	return &Region{
 		Name:      name,
@@ -46,6 +52,7 @@ func NewRegion(name string, frontends []*Frontend, storage []*StorageCluster, wi
 		Storage:   storage,
 		ServerMap: sm,
 		Router:    r,
+		Master:    master,
 	}
 }
 

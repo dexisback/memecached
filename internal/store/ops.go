@@ -34,6 +34,7 @@ func (ht *HashTable) Incr(key string, delta uint64) (uint64, error) {
 	//now Item Lock
 	it.Lock.Lock()
 	defer it.Lock.Unlock()
+	oldLen := len(it.Value)
 
 	n, err := strconv.ParseUint(string(it.Value), 10, 64)
 	if err != nil {
@@ -43,6 +44,9 @@ func (ht *HashTable) Incr(key string, delta uint64) (uint64, error) {
 	n += delta
 	it.Value = []byte(strconv.FormatUint(n, 10))
 	it.CAS++
+	if ht.stats != nil {
+		ht.stats.Get("global").Bytes.Add(int64(len(it.Value) - oldLen))
+	}
 	return n, nil
 }
 
@@ -58,6 +62,7 @@ func (ht *HashTable) Decr(key string, delta uint64) (uint64, error) {
 
 	it.Lock.Lock()
 	defer it.Lock.Unlock()
+	oldLen := len(it.Value)
 
 	n, err := strconv.ParseUint(string(it.Value), 10, 64)
 	if err != nil {
@@ -70,6 +75,9 @@ func (ht *HashTable) Decr(key string, delta uint64) (uint64, error) {
 	}
 	it.Value = []byte(strconv.FormatUint(n, 10))
 	it.CAS++
+	if ht.stats != nil {
+		ht.stats.Get("global").Bytes.Add(int64(len(it.Value) - oldLen))
+	}
 	return n, nil
 }
 
