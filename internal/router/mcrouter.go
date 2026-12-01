@@ -311,6 +311,7 @@ func (r *Router) Set(poolName, key string, value []byte) error {
 
 func (r *Router) Storage(poolName, op, key string, value []byte, flags uint32, exptime int64, leaseToken uint64) error {
 	payload := buildStorageRequest(op, key, value, flags, exptime, leaseToken)
+	stats := r.stats.Get(poolName)
 	return r.forEachReplica(poolName, key, func(srv pool.Server) error {
 		line, err := sendTCPCommand(srv, payload)
 		if err != nil {
@@ -319,6 +320,7 @@ func (r *Router) Storage(poolName, op, key string, value []byte, flags uint32, e
 		if line != "STORED" {
 			return fmt.Errorf("%s failed: %s", op, line)
 		}
+		stats.Sets.Add(1)
 		return nil
 	})
 }
@@ -379,6 +381,7 @@ func (r *Router) CAS(poolName, key string, value []byte, flags uint32, exptime i
 // Delete broadcasts a DELETE over TCP to all replicas responsible for the key.
 func (r *Router) Delete(poolName, key string) error {
 	payload := buildDeleteRequest(key)
+	stats := r.stats.Get(poolName)
 	return r.forEachReplica(poolName, key, func(srv pool.Server) error {
 		line, err := sendTCPCommand(srv, payload)
 		if err != nil {
@@ -387,6 +390,7 @@ func (r *Router) Delete(poolName, key string) error {
 		if line != "DELETED" && line != "NOT_FOUND" {
 			return fmt.Errorf("delete failed: %s", line)
 		}
+		stats.Deletes.Add(1)
 		return nil
 	})
 }

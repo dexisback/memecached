@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"flag"
 	"log"
@@ -10,15 +11,24 @@ import (
 	"os/signal"
 	"strconv"
 	"syscall"
+	"time"
 
+	"github.com/dexisback/memecached/internal/crossregion"
 	"github.com/dexisback/memecached/internal/observability"
 	"github.com/dexisback/memecached/internal/pool"
 	"github.com/dexisback/memecached/internal/protocol/text"
 	"github.com/dexisback/memecached/internal/region"
+	"github.com/dexisback/memecached/internal/router"
 )
 
-type Topology struct {
+type RegionTopology struct {
+	Name    string        `json:"name"`
 	Servers []pool.Server `json:"servers"`
+}
+
+type Topology struct {
+	Servers []pool.Server    `json:"servers"`
+	Regions []RegionTopology `json:"regions"`
 }
 
 func main() {
@@ -37,8 +47,20 @@ func main() {
 		log.Fatalf("unmarshalling topology config: %v", err)
 	}
 
+	if len(topology.Regions) == 0 {
+		topology.Regions = []RegionTopology{{Name: "local", Servers: topology.Servers}}
+	}
+	local := topology.Regions[0]
+	primary := local
+	if len(topology.Regions) > 1 {
+		primary = topology.Regions[1]
+	}
 	reg := observability.NewRegistry()
-	localRegion := region.NewRegion("local", []*region.Frontend{{Name: "local", Servers: topology.Servers}}, nil, *windowSize, reg)
+	localRegion := region.NewRegion(local.Name, []*region.Frontend{{Name: local.Name, Servers: local.Servers}}, nil, *windowSize, reg)
+	primaryRegion := region.NewRegion(primary.Name, []*region.Frontend{{Name: primary.Name, Servers: primary.Servers}}, nil, *windowSize, reg)
+	master := crossregion.NewMasterRegion(primaryRegion.Router, []*router.Router{localRegion.Router}, "wildcard")
+	go master.Run(context.Background())
+	warmup := region.NewWarmup(localRegion.Router, primaryRegion.Router, nil, "wildcard", time.Hour)
 	r := localRegion.Router
 
 	addr := net.JoinHostPort("0.0.0.0", strconv.Itoa(*listenPort))
@@ -67,7 +89,7 @@ func main() {
 					case "get", "gets":
 						res := make(map[string][]byte, len(cmd.Keys))
 						for _, key := range cmd.Keys {
-							if value, ok := localRegion.Warmup.Get(key, c.RemoteAddr().String()); ok {
+							if value, ok := warmup.Get(key, c.RemoteAddr().String()); ok {
 								res[key] = value
 							}
 						}
@@ -75,7 +97,7 @@ func main() {
 					case "set", "add", "replace", "append", "prepend":
 						var err error
 						if cmd.Op == "set" {
-							err = localRegion.Master.SetWith(cmd.Key, cmd.Value, cmd.Flags, cmd.Exptime, cmd.LeaseToken)
+							err = master.SetWith(cmd.Key, cmd.Value, cmd.Flags, cmd.Exptime, cmd.LeaseToken)
 						} else {
 							err = r.Storage("wildcard", cmd.Op, cmd.Key, cmd.Value, cmd.Flags, cmd.Exptime, cmd.LeaseToken)
 						}

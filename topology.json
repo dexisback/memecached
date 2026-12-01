@@ -3,5 +3,23 @@
     {"addr": "memcached-1", "tcpPort": 11212, "udpPort": 11212},
     {"addr": "memcached-2", "tcpPort": 11213, "udpPort": 11213},
     {"addr": "memcached-3", "tcpPort": 11214, "udpPort": 11214}
+  ],
+  "regions": [
+    {
+      "name": "frontend",
+      "servers": [
+        {"addr": "memcached-1", "tcpPort": 11212, "udpPort": 11212},
+        {"addr": "memcached-2", "tcpPort": 11213, "udpPort": 11213},
+        {"addr": "memcached-3", "tcpPort": 11214, "udpPort": 11214}
+      ]
+    },
+    {
+      "name": "master",
+      "servers": [
+        {"addr": "memcached-4", "tcpPort": 11215, "udpPort": 11215},
+        {"addr": "memcached-5", "tcpPort": 11216, "udpPort": 11216},
+        {"addr": "memcached-6", "tcpPort": 11217, "udpPort": 11217}
+      ]
+    }
   ]
 }

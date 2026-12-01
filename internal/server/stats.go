@@ -93,6 +93,8 @@ func (h *StatsHandler) writePools(w Writer) {
 		prefix := "pool:" + name
 		h.line(w, prefix+":hits", strconv.FormatInt(snap.Hits, 10))
 		h.line(w, prefix+":misses", strconv.FormatInt(snap.Misses, 10))
+		h.line(w, prefix+":sets", strconv.FormatInt(snap.Sets, 10))
+		h.line(w, prefix+":deletes", strconv.FormatInt(snap.Deletes, 10))
 		h.line(w, prefix+":evictions", strconv.FormatInt(snap.Evictions, 10))
 		h.line(w, prefix+":items", strconv.FormatInt(snap.Items, 10))
 		h.line(w, prefix+":bytes", strconv.FormatInt(snap.Bytes, 10))

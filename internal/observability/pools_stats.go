@@ -12,6 +12,8 @@ import (
 type Stats struct {
 	Hits      atomic.Int64
 	Misses    atomic.Int64
+	Sets      atomic.Int64
+	Deletes   atomic.Int64
 	Evictions atomic.Int64
 	Items     atomic.Int64
 	Bytes     atomic.Int64
@@ -20,6 +22,8 @@ type Stats struct {
 type Snapshot struct {
 	Hits      int64
 	Misses    int64
+	Sets      int64
+	Deletes   int64
 	Evictions int64
 	Items     int64
 	Bytes     int64
@@ -36,6 +40,8 @@ func (s *Stats) Snapshot() Snapshot {
 	return Snapshot{
 		Hits:      h,
 		Misses:    m,
+		Sets:      s.Sets.Load(),
+		Deletes:   s.Deletes.Load(),
 		Evictions: s.Evictions.Load(),
 		Items:     s.Items.Load(),
 		Bytes:     s.Bytes.Load(),
@@ -92,6 +98,8 @@ func (r *Registry) Reset() {
 	for _, s := range r.pools {
 		s.Hits.Store(0)
 		s.Misses.Store(0)
+		s.Sets.Store(0)
+		s.Deletes.Store(0)
 		s.Evictions.Store(0)
 		s.Items.Store(0)
 		s.Bytes.Store(0)

@@ -59,6 +59,21 @@ services:
       retries: 15
       start_period: 2s
 
+  memcached-4:
+    build: .
+    command: ["./memcached", "-port", "11215", "-udp-port", "11215"]
+    expose: ["11215"]
+
+  memcached-5:
+    build: .
+    command: ["./memcached", "-port", "11216", "-udp-port", "11216"]
+    expose: ["11216"]
+
+  memcached-6:
+    build: .
+    command: ["./memcached", "-port", "11217", "-udp-port", "11217"]
+    expose: ["11217"]
+
   mcrouter:
     build: .
     command: ["./mcrouter", "-port", "11211", "-config", "/app/topology.json"]
@@ -70,6 +85,12 @@ services:
         condition: service_healthy
       memcached-3:
         condition: service_healthy
+      memcached-4:
+        condition: service_started
+      memcached-5:
+        condition: service_started
+      memcached-6:
+        condition: service_started
     healthcheck:
       test: ["CMD-SHELL", "nc -z 127.0.0.1 11211"]
       interval: 1s
