@@ -30,22 +30,52 @@ services:
     build: .
     command: ["./memcached", "-port", "11212", "-udp-port", "11212"]
     ports: ["11212:11212/tcp", "11212:11212/udp"]
+    healthcheck:
+      test: ["CMD-SHELL", "printf 'get __health__\\r\\n' | nc -u -w 1 127.0.0.1 11212 | grep -Eq '^(END|LEASE|VALUE|WAIT)'"]
+      interval: 1s
+      timeout: 5s
+      retries: 15
+      start_period: 2s
 
   memcached-2:
     build: .
     command: ["./memcached", "-port", "11213", "-udp-port", "11213"]
     ports: ["11213:11213/tcp", "11213:11213/udp"]
+    healthcheck:
+      test: ["CMD-SHELL", "printf 'get __health__\\r\\n' | nc -u -w 1 127.0.0.1 11213 | grep -Eq '^(END|LEASE|VALUE|WAIT)'"]
+      interval: 1s
+      timeout: 5s
+      retries: 15
+      start_period: 2s
 
   memcached-3:
     build: .
     command: ["./memcached", "-port", "11214", "-udp-port", "11214"]
     ports: ["11214:11214/tcp", "11214:11214/udp"]
+    healthcheck:
+      test: ["CMD-SHELL", "printf 'get __health__\\r\\n' | nc -u -w 1 127.0.0.1 11214 | grep -Eq '^(END|LEASE|VALUE|WAIT)'"]
+      interval: 1s
+      timeout: 5s
+      retries: 15
+      start_period: 2s
 
   mcrouter:
     build: .
     command: ["./mcrouter", "-port", "11211", "-config", "/app/topology.json"]
     ports: ["11211:11211"]
-    depends_on: [memcached-1, memcached-2, memcached-3]
+    depends_on:
+      memcached-1:
+        condition: service_healthy
+      memcached-2:
+        condition: service_healthy
+      memcached-3:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "nc -z 127.0.0.1 11211"]
+      interval: 1s
+      timeout: 2s
+      retries: 15
+      start_period: 2s
 
   mcsqueal:
     build: .
@@ -54,4 +84,4 @@ services:
       postgres-master:
         condition: service_healthy
       mcrouter:
-        condition: service_started
+        condition: service_healthy
