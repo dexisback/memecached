@@ -2,6 +2,7 @@ package store
 
 import (
 	"errors"
+	"strconv"
 	"sync"
 	"time"
 
@@ -11,6 +12,18 @@ import (
 )
 
 var ErrKeyExists = errors.New("key exists")
+
+const expirationCutoff = 30 * 24 * 60 * 60
+
+func normalizeExpiration(exptime, now int64) int64 {
+	if exptime <= 0 {
+		return 0
+	}
+	if exptime <= expirationCutoff {
+		return now + exptime
+	}
+	return exptime
+}
 
 type Store struct {
 	mu          sync.RWMutex
@@ -96,6 +109,9 @@ func (s *Store) Set(key string, val []byte, flags uint32, exptime int64, leaseTo
 		}
 	}
 
+	now := time.Now().Unix()
+	exp := normalizeExpiration(exptime, now)
+
 	// 1. allocate memory
 	chunk := s.alloc.Alloc(len(val))
 	if chunk == nil {
@@ -118,6 +134,12 @@ func (s *Store) Set(key string, val []byte, flags uint32, exptime int64, leaseTo
 				return ErrOutOfMemory
 			}
 			s.ht.Delete(evicted.Key())
+			if s.stats != nil {
+				st := s.stats.Get("global")
+				st.Items.Add(-1)
+				st.Bytes.Add(-int64(len(evicted.Chunk())))
+				st.Evictions.Add(1)
+			}
 			// retry alloc
 			chunk = s.alloc.Alloc(len(val))
 			if chunk == nil {
@@ -134,7 +156,7 @@ func (s *Store) Set(key string, val []byte, flags uint32, exptime int64, leaseTo
 		key:       key,
 		Value:     chunk,
 		Flags:     flags,
-		Exp:       exptime,
+		Exp:       exp,
 		CAS:       1,
 		lastTouch: time.Now().Unix(),
 	}
@@ -157,14 +179,20 @@ func (s *Store) Set(key string, val []byte, flags uint32, exptime int64, leaseTo
 	}
 
 	// 6. TIC insert
-	ttl := exptime - time.Now().Unix()
+	ttl := exp - time.Now().Unix()
 	if ttl > 0 {
 		s.tic.Insert(time.Now().Unix(), ttl, key)
 	}
 	if s.stats != nil {
 		st := s.stats.Get("global")
-		st.Items.Add(1)
-		st.Bytes.Add(int64(len(val)))
+		if prev == nil {
+			st.Items.Add(1)
+		}
+		if prev != nil {
+			st.Bytes.Add(int64(len(val) - len(prev.Value)))
+		} else {
+			st.Bytes.Add(int64(len(val)))
+		}
 	}
 
 	return nil
@@ -178,11 +206,11 @@ func (s *Store) Touch(key string, exptime int64) error {
 	}
 
 	it.Lock.Lock()
-	it.Exp = exptime
+	it.Exp = normalizeExpiration(exptime, now)
 	it.Touch(now)
 	it.Lock.Unlock()
 
-	ttl := exptime - now
+	ttl := it.Exp - now
 	if ttl > 0 {
 		s.tic.Insert(now, ttl, key)
 	}
@@ -204,46 +232,139 @@ func (s *Store) Replace(key string, val []byte, flags uint32, exptime int64, lea
 }
 
 func (s *Store) Append(key string, val []byte) error {
-	it := s.ht.Get(key)
-	if it == nil {
-		return ErrNotFound
-	}
-	it.Lock.Lock()
-	it.Value = append(it.Value, val...)
-	it.CAS++
-	it.Lock.Unlock()
-	return nil
+	return s.mutateValue(key, func(old []byte) ([]byte, error) {
+		out := make([]byte, 0, len(old)+len(val))
+		out = append(out, old...)
+		return append(out, val...), nil
+	})
 }
 
 func (s *Store) Prepend(key string, val []byte) error {
+	return s.mutateValue(key, func(old []byte) ([]byte, error) {
+		value := make([]byte, 0, len(val)+len(old))
+		value = append(value, val...)
+		return append(value, old...), nil
+	})
+}
+
+func (s *Store) Incr(key string, delta uint64) (uint64, error) {
+	return s.mutateNumeric(key, delta, false)
+}
+
+func (s *Store) Decr(key string, delta uint64) (uint64, error) {
+	return s.mutateNumeric(key, delta, true)
+}
+
+func (s *Store) CASSet(key string, token uint64, val []byte) error {
+	il := s.ht.locks.forKey(key)
+	il.Lock()
+	defer il.Unlock()
 	it := s.ht.Get(key)
 	if it == nil {
 		return ErrNotFound
 	}
 	it.Lock.Lock()
-	value := make([]byte, 0, len(val)+len(it.Value))
-	value = append(value, val...)
-	value = append(value, it.Value...)
-	it.Value = value
+	defer it.Lock.Unlock()
+	if it.CAS != token {
+		return ErrCASMismatch
+	}
+	if err := s.replaceValueLocked(it, append([]byte(nil), val...)); err != nil {
+		return err
+	}
 	it.CAS++
-	it.Lock.Unlock()
 	return nil
 }
 
-func (s *Store) Incr(key string, delta uint64) (uint64, error) {
-	return s.ht.Incr(key, delta)
+func (s *Store) mutateValue(key string, fn func([]byte) ([]byte, error)) error {
+	il := s.ht.locks.forKey(key)
+	il.Lock()
+	defer il.Unlock()
+	it := s.ht.Get(key)
+	if it == nil {
+		return ErrNotFound
+	}
+	it.Lock.Lock()
+	defer it.Lock.Unlock()
+	value, err := fn(append([]byte(nil), it.Value...))
+	if err != nil {
+		return err
+	}
+	if err := s.replaceValueLocked(it, value); err != nil {
+		return err
+	}
+	it.CAS++
+	return nil
 }
 
-func (s *Store) Decr(key string, delta uint64) (uint64, error) {
-	return s.ht.Decr(key, delta)
+func (s *Store) mutateNumeric(key string, delta uint64, decrement bool) (uint64, error) {
+	il := s.ht.locks.forKey(key)
+	il.Lock()
+	defer il.Unlock()
+	it := s.ht.Get(key)
+	if it == nil {
+		return 0, ErrNotFound
+	}
+	it.Lock.Lock()
+	defer it.Lock.Unlock()
+	n, err := strconv.ParseUint(string(it.Value), 10, 64)
+	if err != nil {
+		return 0, ErrNotNumeric
+	}
+	if decrement {
+		if delta > n {
+			n = 0
+		} else {
+			n -= delta
+		}
+	} else {
+		n += delta
+	}
+	if err := s.replaceValueLocked(it, []byte(strconv.FormatUint(n, 10))); err != nil {
+		return 0, err
+	}
+	it.CAS++
+	return n, nil
 }
 
-func (s *Store) CASSet(key string, token uint64, val []byte) error {
-	return s.ht.CASSet(key, token, val)
+func (s *Store) replaceValueLocked(it *Item, value []byte) error {
+	old := it.Value
+	oldLen := len(old)
+	if len(value) <= cap(old) {
+		it.Value = old[:len(value)]
+		copy(it.Value, value)
+	} else {
+		chunk := s.alloc.Alloc(len(value))
+		if chunk == nil {
+			return ErrOutOfMemory
+		}
+		copy(chunk, value)
+		oldClass := slab.ClassForSize(len(old))
+		if oldClass != nil {
+			s.lrus[oldClass.ID].Remove(it)
+		}
+		s.alloc.Free(old)
+		it.Value = chunk
+		newClass := slab.ClassForSize(len(value))
+		if newClass != nil {
+			s.lrus[newClass.ID].Touch(it)
+		}
+	}
+	if s.stats != nil {
+		s.stats.Get("global").Bytes.Add(int64(len(value) - oldLen))
+	}
+	return nil
 }
 
 func (s *Store) Delete(key string) {
 	s.deleteItem(key, true)
+}
+
+func (s *Store) DeleteIfExists(key string) bool {
+	if s.ht.Get(key) == nil {
+		return false
+	}
+	s.Delete(key)
+	return true
 }
 
 func (s *Store) ExpireItem(key string) {

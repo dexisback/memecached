@@ -4,6 +4,7 @@ package binary
 import (
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"io"
 )
 
@@ -37,7 +38,10 @@ func Parse(r io.Reader) (*Header, []byte, []byte, []byte, error) {
 	}
 
 	keyStart := h.ExtrasLength
-	keyEnd := keyStart + uint8(h.KeyLength) // KeyLength is uint16, but safely fits in uint8 here
+	keyEnd := int(keyStart) + int(h.KeyLength)
+	if int(keyStart) > len(body) || keyEnd > len(body) {
+		return nil, nil, nil, nil, fmt.Errorf("invalid binary body lengths")
+	}
 	key = body[keyStart:keyEnd]
 
 	if len(body) > int(keyEnd) {
@@ -49,20 +53,34 @@ func Parse(r io.Reader) (*Header, []byte, []byte, []byte, error) {
 
 // writing back -- serialises a binary response back to the network
 func WriteResponse(w io.Writer, h *Header, value []byte) error {
+	return WriteResponseStatus(w, h, StatusSuccess, value)
+}
+
+func WriteResponseStatus(w io.Writer, h *Header, status uint16, value []byte) error {
+	return WriteResponseParts(w, h, status, h.CAS, nil, value)
+}
+
+func WriteResponseParts(w io.Writer, h *Header, status uint16, cas uint64, extras, value []byte) error {
 	resp := Header{
-		Magic:     MagicResponse,
-		Opcode:    h.Opcode,
-		Opaque:    h.Opaque,
-		CAS:       h.CAS, //server bumps this if needed
-		KeyLength: 0,
-		TotalBody: uint32(len(value)),
+		Magic:        MagicResponse,
+		Opcode:       h.Opcode,
+		Opaque:       h.Opaque,
+		VBucket:      status,
+		CAS:          cas,
+		ExtrasLength: uint8(len(extras)),
+		KeyLength:    0,
+		TotalBody:    uint32(len(extras) + len(value)),
 	}
 
 	if err := binary.Write(w, binary.BigEndian, resp); err != nil {
 		return err
 	}
 
-	// Write the value payload
+	if len(extras) > 0 {
+		if _, err := w.Write(extras); err != nil {
+			return err
+		}
+	}
 	if len(value) > 0 {
 		if _, err := w.Write(value); err != nil {
 			return err

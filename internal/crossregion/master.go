@@ -30,12 +30,22 @@ func NewMasterRegion(local *router.Router, replicas []*router.Router, poolName s
 		replicas: replicas,
 		buffers:  buffers,
 		poolName: poolName,
+		markers:  NewMarkerManager(local, poolName),
 	}
 }
 
 func (m *MasterRegion) Set(key string, value []byte) error {
+	return m.SetWith(key, value, 0, 0, 0)
+}
+
+func (m *MasterRegion) SetWith(key string, value []byte, flags uint32, exptime int64, leaseToken uint64) error {
+	if m.markers != nil {
+		if err := m.markers.SetMarker(key); err != nil {
+			return err
+		}
+	}
 	//write to local cache:
-	if err := m.local.Set(m.poolName, key, value); err != nil {
+	if err := m.local.Storage(m.poolName, "set", key, value, flags, exptime, leaseToken); err != nil {
 		return err
 	}
 
@@ -48,6 +58,11 @@ func (m *MasterRegion) Set(key string, value []byte) error {
 
 // handles a write that was originated in a replica
 func (m *MasterRegion) SetFromReplica(key string, value []byte, originReplica int) error {
+	if m.markers != nil {
+		if err := m.markers.SetMarker(key); err != nil {
+			return err
+		}
+	}
 	if err := m.local.Set(m.poolName, key, value); err != nil {
 		return err
 	}

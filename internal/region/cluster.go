@@ -3,6 +3,7 @@ package region
 
 import (
 	"context"
+	"time"
 
 	"github.com/dexisback/memecached/internal/crossregion"
 	"github.com/dexisback/memecached/internal/observability"
@@ -27,6 +28,7 @@ type Region struct {
 	ServerMap *router.ServerMap
 	Router    *router.Router
 	Master    *crossregion.MasterRegion
+	Warmup    *Warmup
 }
 
 func NewRegion(name string, frontends []*Frontend, storage []*StorageCluster, windowSize int, reg *observability.Registry) *Region { // FIX: reg is now a pointer
@@ -37,7 +39,9 @@ func NewRegion(name string, frontends []*Frontend, storage []*StorageCluster, wi
 
 	pools := map[string]pool.Pool{
 		"wildcard":   pool.NewWildcardPool("wildcard", allServers),
+		"app":        pool.NewAppPool("app", allServers),
 		"replicated": pool.NewReplicatedPool("replicated", allServers, 2),
+		"regional":   pool.NewRegionalPool("regional", allServers, allServers),
 		"gutter":     pool.NewWildcardPool("gutter", selectGutterServers(allServers)),
 	}
 
@@ -45,6 +49,17 @@ func NewRegion(name string, frontends []*Frontend, storage []*StorageCluster, wi
 	r := router.NewRouter(sm, windowSize, reg)
 	master := crossregion.NewMasterRegion(r, nil, "wildcard")
 	go master.Run(context.Background())
+	warmup := NewWarmup(r, nil, nil, "wildcard", time.Hour)
+	go func() {
+		ticker := time.NewTicker(time.Second)
+		defer ticker.Stop()
+		for range ticker.C {
+			warmup.Tick()
+			if !warmup.Active() {
+				return
+			}
+		}
+	}()
 
 	return &Region{
 		Name:      name,
@@ -53,6 +68,7 @@ func NewRegion(name string, frontends []*Frontend, storage []*StorageCluster, wi
 		ServerMap: sm,
 		Router:    r,
 		Master:    master,
+		Warmup:    warmup,
 	}
 }
 

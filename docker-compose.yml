@@ -28,18 +28,18 @@ services:
 
   memcached-1:
     build: .
-    command: ["./memcached", "-port", "11212"]
-    ports: ["11212:11212"]
+    command: ["./memcached", "-port", "11212", "-udp-port", "11212"]
+    ports: ["11212:11212/tcp", "11212:11212/udp"]
 
   memcached-2:
     build: .
-    command: ["./memcached", "-port", "11213"]
-    ports: ["11213:11213"]
+    command: ["./memcached", "-port", "11213", "-udp-port", "11213"]
+    ports: ["11213:11213/tcp", "11213:11213/udp"]
 
   memcached-3:
     build: .
-    command: ["./memcached", "-port", "11214"]
-    ports: ["11214:11214"]
+    command: ["./memcached", "-port", "11214", "-udp-port", "11214"]
+    ports: ["11214:11214/tcp", "11214:11214/udp"]
 
   mcrouter:
     build: .

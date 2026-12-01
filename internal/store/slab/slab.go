@@ -11,7 +11,10 @@
 // when a class has no free chunk -> means it needs more memory -> which means either its slab carving is in process rn or it needs to get a new 1MB slab
 package slab
 
-import "sync"
+import (
+	"sync"
+	"unsafe"
+)
 
 // 1Mb block of raw mem assigned to a class
 type slab struct {
@@ -120,6 +123,15 @@ func (a *Allocator) Free(chunk []byte) {
 	ca := a.classes[c.ID]
 	ca.free = append(ca.free, chunk[:size:size])
 	a.mu.Unlock()
+}
+
+func chunkInSlab(chunk []byte, s *slab) bool {
+	if len(chunk) == 0 || s == nil || len(s.data) == 0 {
+		return false
+	}
+	ptr := uintptr(unsafe.Pointer(&chunk[0]))
+	start := uintptr(unsafe.Pointer(&s.data[0]))
+	return ptr >= start && ptr < start+uintptr(len(s.data))
 }
 
 // stats returns total memory currently assigned to slabs

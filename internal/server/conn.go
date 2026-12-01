@@ -5,6 +5,7 @@ package server
 
 import (
 	"bufio"
+	stdbinary "encoding/binary"
 	"errors"
 	"io"
 	"net"
@@ -57,49 +58,107 @@ func (h *Handler) HandleConn(conn net.Conn) {
 
 func (h *Handler) handleBinary(conn net.Conn, r *bufio.Reader) {
 	for {
-		header, _, key, value, err := binary.Parse(r)
+		header, extras, key, value, err := binary.Parse(r)
 		if err != nil {
 			return
 		}
 
+		status := uint16(binary.StatusSuccess)
+		var responseExtras []byte
 		var response []byte
+		var responseCAS uint64
+		storageError := func(err error) {
+			status = uint16(binary.StatusInvalidArgs)
+			if errors.Is(err, store.ErrNotFound) {
+				status = binary.StatusKeyNotFound
+			} else if errors.Is(err, store.ErrKeyExists) {
+				status = binary.StatusKeyExists
+			} else if errors.Is(err, store.ErrOutOfMemory) {
+				status = binary.StatusOutOfMemory
+			}
+		}
 		switch header.Opcode {
 		case binary.OpGet:
 			item, hit, _ := h.st.Get(string(key))
 			if hit {
 				response = item.Value
+				responseCAS = item.CAS
+				responseExtras = make([]byte, 4)
+				stdbinary.BigEndian.PutUint32(responseExtras, item.Flags)
 				h.st.Release(item)
+			} else {
+				status = binary.StatusKeyNotFound
 			}
 		case binary.OpSet:
-			if err := h.st.Set(string(key), value, 0, 0, 0); err != nil {
-				return
+			flags, exptime := binaryStorageExtras(extras)
+			if err := h.st.Set(string(key), value, flags, exptime, 0); err != nil {
+				storageError(err)
 			}
 		case binary.OpAdd:
-			if err := h.st.Add(string(key), value, 0, 0, 0); err != nil {
-				return
+			flags, exptime := binaryStorageExtras(extras)
+			if err := h.st.Add(string(key), value, flags, exptime, 0); err != nil {
+				storageError(err)
 			}
 		case binary.OpReplace:
-			if err := h.st.Replace(string(key), value, 0, 0, 0); err != nil {
-				return
+			flags, exptime := binaryStorageExtras(extras)
+			if err := h.st.Replace(string(key), value, flags, exptime, 0); err != nil {
+				storageError(err)
 			}
 		case binary.OpDelete:
-			h.st.Delete(string(key))
+			if h.st.DeleteIfExists(string(key)) == false {
+				status = binary.StatusKeyNotFound
+			}
 		case binary.OpAppend:
 			if err := h.st.Append(string(key), value); err != nil {
-				return
+				storageError(err)
 			}
 		case binary.OpPrepend:
 			if err := h.st.Prepend(string(key), value); err != nil {
-				return
+				storageError(err)
+			}
+		case binary.OpIncrement, binary.OpDecrement:
+			if len(extras) < 20 {
+				status = binary.StatusInvalidArgs
+				break
+			}
+			delta := stdbinary.BigEndian.Uint64(extras[:8])
+			result, err := h.st.Incr(string(key), delta)
+			if header.Opcode == binary.OpDecrement {
+				result, err = h.st.Decr(string(key), delta)
+			}
+			if err != nil {
+				if errors.Is(err, store.ErrNotFound) {
+					status = binary.StatusKeyNotFound
+				} else {
+					status = binary.StatusIncrDecrNonNum
+				}
+			} else {
+				response = make([]byte, 8)
+				stdbinary.BigEndian.PutUint64(response, result)
+			}
+		case binary.OpTouch:
+			if len(extras) < 4 {
+				status = binary.StatusInvalidArgs
+				break
+			}
+			if err := h.st.Touch(string(key), int64(stdbinary.BigEndian.Uint32(extras[:4]))); err != nil {
+				storageError(err)
 			}
 		default:
-			return
+			status = binary.StatusUnknownCommand
 		}
 
-		if err := binary.WriteResponse(conn, header, response); err != nil {
+		if err := binary.WriteResponseParts(conn, header, status, responseCAS, responseExtras, response); err != nil {
 			return
 		}
 	}
+}
+
+func binaryStorageExtras(extras []byte) (uint32, int64) {
+	if len(extras) < 8 {
+		return 0, 0
+	}
+	return stdbinary.BigEndian.Uint32(extras[:4]), int64(stdbinary.BigEndian.Uint32(extras[4:8]))
 }
 
 // route a parsed command to the right Store method and encoder:
@@ -108,18 +167,23 @@ func (h *Handler) dispatch(cmd *text.Command, w *text.Writer) {
 	case "get", "gets":
 		items := make([]*store.Item, 0, len(cmd.Keys))
 		wait := false
+		var leaseToken uint64
 		for _, k := range cmd.Keys {
 			it, ok, token := h.st.Get(k)
 			if ok {
 				items = append(items, it)
 			} else if token == 0 {
 				wait = true
+			} else {
+				leaseToken = token
 			}
 		}
 
 		// Write the response
 		if wait {
 			w.WriteWait()
+		} else if leaseToken > 0 {
+			w.WriteLease(leaseToken)
 		} else {
 			w.WriteValue(cmd, items)
 		}
@@ -133,11 +197,11 @@ func (h *Handler) dispatch(cmd *text.Command, w *text.Writer) {
 		var err error
 		switch cmd.Op {
 		case "set":
-			err = h.st.Set(cmd.Key, cmd.Value, cmd.Flags, cmd.Exptime, 0)
+			err = h.st.Set(cmd.Key, cmd.Value, cmd.Flags, cmd.Exptime, cmd.LeaseToken)
 		case "add":
-			err = h.st.Add(cmd.Key, cmd.Value, cmd.Flags, cmd.Exptime, 0)
+			err = h.st.Add(cmd.Key, cmd.Value, cmd.Flags, cmd.Exptime, cmd.LeaseToken)
 		case "replace":
-			err = h.st.Replace(cmd.Key, cmd.Value, cmd.Flags, cmd.Exptime, 0)
+			err = h.st.Replace(cmd.Key, cmd.Value, cmd.Flags, cmd.Exptime, cmd.LeaseToken)
 		case "append":
 			err = h.st.Append(cmd.Key, cmd.Value)
 		case "prepend":

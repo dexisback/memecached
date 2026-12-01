@@ -14,7 +14,7 @@ import (
 	"github.com/dexisback/memecached/internal/observability"
 	"github.com/dexisback/memecached/internal/pool"
 	"github.com/dexisback/memecached/internal/protocol/text"
-	"github.com/dexisback/memecached/internal/router"
+	"github.com/dexisback/memecached/internal/region"
 )
 
 type Topology struct {
@@ -37,16 +37,9 @@ func main() {
 		log.Fatalf("unmarshalling topology config: %v", err)
 	}
 
-	pools := map[string]pool.Pool{
-		"wildcard":   pool.NewWildcardPool("wildcard", topology.Servers),
-		"app":        pool.NewAppPool("app", topology.Servers),
-		"replicated": pool.NewReplicatedPool("replicated", topology.Servers, 2),
-		"regional":   pool.NewRegionalPool("regional", topology.Servers, topology.Servers),
-	}
-	sm := router.NewServerMap(pools)
-
 	reg := observability.NewRegistry()
-	r := router.NewRouter(sm, *windowSize, reg)
+	localRegion := region.NewRegion("local", []*region.Frontend{{Name: "local", Servers: topology.Servers}}, nil, *windowSize, reg)
+	r := localRegion.Router
 
 	addr := net.JoinHostPort("0.0.0.0", strconv.Itoa(*listenPort))
 	listener, err := net.Listen("tcp", addr)
@@ -72,15 +65,40 @@ func main() {
 					}
 					switch cmd.Op {
 					case "get", "gets":
-						res, err := r.MultiGet("wildcard", cmd.Keys, c.RemoteAddr().String())
-						if err != nil {
-							w.WriteError("SERVER_ERROR " + err.Error())
-							continue
+						res := make(map[string][]byte, len(cmd.Keys))
+						for _, key := range cmd.Keys {
+							if value, ok := localRegion.Warmup.Get(key, c.RemoteAddr().String()); ok {
+								res[key] = value
+							}
 						}
 						w.WriteValues(cmd, res)
-					case "set", "add", "replace":
-						err := r.Set("wildcard", cmd.Key, cmd.Value)
+					case "set", "add", "replace", "append", "prepend":
+						var err error
+						if cmd.Op == "set" {
+							err = localRegion.Master.SetWith(cmd.Key, cmd.Value, cmd.Flags, cmd.Exptime, cmd.LeaseToken)
+						} else {
+							err = r.Storage("wildcard", cmd.Op, cmd.Key, cmd.Value, cmd.Flags, cmd.Exptime, cmd.LeaseToken)
+						}
 						if err != nil {
+							w.WriteError("SERVER_ERROR " + err.Error())
+						} else {
+							w.WriteStored(cmd)
+						}
+					case "incr", "decr":
+						n, err := r.Increment("wildcard", cmd.Key, cmd.Delta, cmd.Op == "decr")
+						if err != nil {
+							w.WriteError("SERVER_ERROR " + err.Error())
+						} else {
+							w.WriteNumber(cmd, n)
+						}
+					case "touch":
+						if err := r.Touch("wildcard", cmd.Key, cmd.Exptime); err != nil {
+							w.WriteError("SERVER_ERROR " + err.Error())
+						} else if !cmd.NoReply {
+							w.WriteError("TOUCHED")
+						}
+					case "cas":
+						if err := r.CAS("wildcard", cmd.Key, cmd.Value, cmd.Flags, cmd.Exptime, cmd.Token); err != nil {
 							w.WriteError("SERVER_ERROR " + err.Error())
 						} else {
 							w.WriteStored(cmd)

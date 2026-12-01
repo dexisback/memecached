@@ -118,6 +118,10 @@ func (w *Writer) WriteWait() error {
 	return w.out([]byte("WAIT\r\n"))
 }
 
+func (w *Writer) WriteLease(token uint64) error {
+	return w.out([]byte("LEASE " + strconv.FormatUint(token, 10) + "\r\n"))
+}
+
 func (w *Writer) WriteError(msg string) error {
 	return w.out([]byte(msg + "\r\n"))
 }

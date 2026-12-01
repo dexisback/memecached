@@ -37,7 +37,7 @@ func (a *Allocator) StealFrom(needID int, lrus map[int]*ClassLRU) int {
 	defer a.mu.Unlock()
 
 	need := a.classes[needID]
-	if need == nil || len(need.slabs) == 0 {
+	if need == nil {
 		return 0
 	}
 
@@ -45,38 +45,28 @@ func (a *Allocator) StealFrom(needID int, lrus map[int]*ClassLRU) int {
 	if needLRU == nil {
 		return 0
 	}
+	needHasNoSlabs := len(need.slabs) == 0
 	needVictimRank := needLRU.victimRank()
-	if needVictimRank < 0 {
-		return 0 // need class is empty; nothing to compare
-	}
 
-	// average victim-rank across other classes that have items
-	sum, count := 0, 0
-	donorID, donorOldest := 0, -1
+	// A slab can only be moved safely when its source class has no live
+	// items. Free chunks are filtered out by MoveSlab.
+	donorID := 0
 	for id, lru := range lrus {
-		if id == needID {
+		if id == needID || lru.Len() != 0 {
 			continue
 		}
-		r := lru.victimRank()
-		if r < 0 {
-			continue
-		}
-		sum += r
-		count++
-		// donor = class whose oldest item is coldest (smallest rank)
-		if donorOldest < 0 || r < donorOldest {
-			donorOldest = r
+		if ca := a.classes[id]; ca != nil && len(ca.slabs) > 0 {
 			donorID = id
+			break
 		}
 	}
-	if count == 0 || donorID == 0 {
+	if donorID == 0 {
 		return 0
 	}
-	avg := float64(sum) / float64(count)
 
-	// need class's victim is "more recently used" than avg by >= 20%?
-	// bigger rank = more recently used. needVictimRank > 1.2 * avg
-	if float64(needVictimRank) >= 1.2*avg {
+	// With no slab, the target class has immediate allocation pressure. For
+	// existing classes retain a conservative hotness guard.
+	if needHasNoSlabs || needVictimRank < 0 || float64(needVictimRank) >= 1.2 {
 		return donorID
 	}
 	return 0
@@ -95,9 +85,18 @@ func (a *Allocator) MoveSlab(donorID, needID int) bool {
 	// pop last slab from donor
 	s := donor.slabs[len(donor.slabs)-1]
 	donor.slabs = donor.slabs[:len(donor.slabs)-1]
+	filtered := donor.free[:0]
+	for _, chunk := range donor.free {
+		if !chunkInSlab(chunk, s) {
+			filtered = append(filtered, chunk)
+		}
+	}
+	donor.free = filtered
 	// if that was donor's active carving slab, reset its carve offset
-	if donor.carveOff > 0 && len(donor.slabs) == 0 {
+	if len(donor.slabs) == 0 {
 		donor.carveOff = 0
+	} else {
+		donor.carveOff = SlabSize
 	}
 	// give to need, re-carve from 0
 	need.slabs = append(need.slabs, s)

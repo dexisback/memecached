@@ -18,15 +18,16 @@ import (
 
 // Command is the parsed structure handed to the server.
 type Command struct {
-	Op      string   // "set", "get", "delete", "incr", etc.
-	Key     string   // the key (for get, there can be multiple, handled separately)
-	Keys    []string // for multi-get
-	Flags   uint32
-	Exptime int64
-	Value   []byte
-	Delta   uint64 // for incr/decr
-	Token   uint64 // for cas
-	NoReply bool   // if the client sent "noreply"
+	Op         string   // "set", "get", "delete", "incr", etc.
+	Key        string   // the key (for get, there can be multiple, handled separately)
+	Keys       []string // for multi-get
+	Flags      uint32
+	Exptime    int64
+	Value      []byte
+	Delta      uint64 // for incr/decr
+	Token      uint64 // for cas
+	LeaseToken uint64 // optional lease token for storage commands
+	NoReply    bool   // if the client sent "noreply"
 }
 
 var (
@@ -83,7 +84,7 @@ func Parse(r *bufio.Reader) (*Command, error) {
 		cmd.Keys = parts[1:]
 
 	case "set", "add", "replace", "append", "prepend":
-		if len(parts) != 5 {
+		if len(parts) != 5 && len(parts) != 6 {
 			return nil, ErrBadFormat
 		}
 		cmd.Key = parts[1]
@@ -98,6 +99,13 @@ func Parse(r *bufio.Reader) (*Command, error) {
 			return nil, ErrBadFormat
 		}
 		cmd.Exptime = exptime
+		if len(parts) == 6 {
+			leaseToken, err := strconv.ParseUint(parts[5], 10, 64)
+			if err != nil {
+				return nil, ErrBadFormat
+			}
+			cmd.LeaseToken = leaseToken
+		}
 
 		n, err := strconv.Atoi(parts[4])
 		if err != nil || n < 0 {

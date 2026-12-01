@@ -306,14 +306,71 @@ func parseGetResponse(br *bufio.Reader, expectedKey string) ([]byte, error) {
 
 // Set routes a SET request over TCP to all replicas responsible for the key.
 func (r *Router) Set(poolName, key string, value []byte) error {
-	payload := buildSetRequest(key, value)
+	return r.Storage(poolName, "set", key, value, 0, 0, 0)
+}
+
+func (r *Router) Storage(poolName, op, key string, value []byte, flags uint32, exptime int64, leaseToken uint64) error {
+	payload := buildStorageRequest(op, key, value, flags, exptime, leaseToken)
 	return r.forEachReplica(poolName, key, func(srv pool.Server) error {
 		line, err := sendTCPCommand(srv, payload)
 		if err != nil {
 			return err
 		}
 		if line != "STORED" {
-			return fmt.Errorf("set failed: %s", line)
+			return fmt.Errorf("%s failed: %s", op, line)
+		}
+		return nil
+	})
+}
+
+func (r *Router) Increment(poolName, key string, delta uint64, decrement bool) (uint64, error) {
+	op := "incr"
+	if decrement {
+		op = "decr"
+	}
+	payload := buildNumericRequest(op, key, delta)
+	var result uint64
+	var parsed bool
+	err := r.forEachReplica(poolName, key, func(srv pool.Server) error {
+		line, err := sendTCPCommand(srv, payload)
+		if err != nil {
+			return err
+		}
+		n, err := strconv.ParseUint(line, 10, 64)
+		if err != nil {
+			return fmt.Errorf("%s failed: %s", op, line)
+		}
+		if !parsed {
+			result, parsed = n, true
+		}
+		return nil
+	})
+	return result, err
+}
+
+func (r *Router) Touch(poolName, key string, exptime int64) error {
+	payload := buildTouchRequest(key, exptime)
+	return r.forEachReplica(poolName, key, func(srv pool.Server) error {
+		line, err := sendTCPCommand(srv, payload)
+		if err != nil {
+			return err
+		}
+		if line != "TOUCHED" {
+			return fmt.Errorf("touch failed: %s", line)
+		}
+		return nil
+	})
+}
+
+func (r *Router) CAS(poolName, key string, value []byte, flags uint32, exptime int64, token uint64) error {
+	payload := buildCASRequest(key, value, flags, exptime, token)
+	return r.forEachReplica(poolName, key, func(srv pool.Server) error {
+		line, err := sendTCPCommand(srv, payload)
+		if err != nil {
+			return err
+		}
+		if line != "STORED" {
+			return fmt.Errorf("cas failed: %s", line)
 		}
 		return nil
 	})
