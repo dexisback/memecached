@@ -150,6 +150,7 @@ func (s *Store) Set(key string, val []byte, flags uint32, exptime int64, leaseTo
 
 	// 2. copy value into chunk
 	copy(chunk, val)
+	chunk = chunk[:len(val)]
 
 	// 3. build the item
 	it := &Item{
@@ -185,6 +186,7 @@ func (s *Store) Set(key string, val []byte, flags uint32, exptime int64, leaseTo
 	}
 	if s.stats != nil {
 		st := s.stats.Get("global")
+		st.Sets.Add(1)
 		if prev == nil {
 			st.Items.Add(1)
 		}
@@ -386,6 +388,7 @@ func (s *Store) deleteItem(key string, recordHoldOff bool) {
 	}
 	if s.stats != nil {
 		st := s.stats.Get("global")
+		st.Deletes.Add(1)
 		st.Items.Add(-1)
 		st.Bytes.Add(-int64(len(it.Value)))
 	}

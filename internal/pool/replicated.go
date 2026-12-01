@@ -44,3 +44,5 @@ func (p *ReplicatedPool) Pick(clientIP string, key string) Server {
 	return reps[h.Sum32()%uint32(len(reps))]
 
 }
+
+func (p *ReplicatedPool) Servers() []Server { return p.servers }

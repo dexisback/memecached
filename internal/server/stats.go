@@ -34,6 +34,15 @@ func NewStatsHandler(st *store.Store, reg *observability.Registry) *StatsHandler
 	}
 }
 
+func (h *StatsHandler) RecordGet(hit bool) {
+	s := h.reg.Get("global")
+	if hit {
+		s.Hits.Add(1)
+	} else {
+		s.Misses.Add(1)
+	}
+}
+
 func (h *StatsHandler) HandleStats(arg string, w Writer) {
 	switch arg {
 	case "":
@@ -64,6 +73,7 @@ func (h *StatsHandler) writeGeneral(w Writer) {
 		totalMisses += snap.Misses
 	}
 	h.line(w, "cmd_get", strconv.FormatInt(totalHits+totalMisses, 10))
+	h.line(w, "cmd_set", strconv.FormatInt(h.reg.Get("global").Sets.Load(), 10))
 	h.line(w, "get_hits", strconv.FormatInt(totalHits, 10))
 	h.line(w, "get_misses", strconv.FormatInt(totalMisses, 10))
 

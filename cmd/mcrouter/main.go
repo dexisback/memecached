@@ -36,6 +36,7 @@ func main() {
 	cfgPath := flag.String("config", "topology.json", "path to topology config file")
 	listenPort := flag.Int("port", 11211, "port to listen on")
 	windowSize := flag.Int("window-size", 16, "window size")
+	role := flag.String("role", "frontend", "router role: frontend or master")
 	flag.Parse()
 
 	data, err := os.ReadFile(*cfgPath)
@@ -51,17 +52,38 @@ func main() {
 	if len(topology.Regions) == 0 {
 		topology.Regions = []RegionTopology{{Name: "local", Servers: topology.Servers}}
 	}
-	local := topology.Regions[0]
-	primary := local
+	frontend := topology.Regions[0]
+	primary := frontend
 	if len(topology.Regions) > 1 {
 		primary = topology.Regions[1]
 	}
 	reg := observability.NewRegistry()
-	localRegion := region.NewRegion(local.Name, []*region.Frontend{{Name: local.Name, Servers: local.Servers}}, nil, *windowSize, reg)
-	primaryRegion := region.NewRegion(primary.Name, []*region.Frontend{{Name: primary.Name, Servers: primary.Servers}}, nil, *windowSize, reg)
-	master := crossregion.NewMasterRegion(primaryRegion.Router, []*router.Router{localRegion.Router}, "wildcard")
+	localRegion := region.NewRegionNoWorkers(frontend.Name, []*region.Frontend{{Name: frontend.Name, Servers: frontend.Servers}}, nil, *windowSize, reg)
+	primaryRegion := region.NewRegionNoWorkers(primary.Name, []*region.Frontend{{Name: primary.Name, Servers: primary.Servers}}, nil, *windowSize, reg)
+	if *role == "master" {
+		localRegion = primaryRegion
+	}
+	var replicas []*router.Router
+	if *role != "master" {
+		replicas = []*router.Router{localRegion.Router}
+	}
+	master := crossregion.NewMasterRegion(primaryRegion.Router, replicas, "wildcard")
 	go master.Run(context.Background())
-	warmup := region.NewWarmup(localRegion.Router, primaryRegion.Router, nil, "wildcard", time.Hour)
+	warmRouter := primaryRegion.Router
+	if *role == "master" {
+		warmRouter = nil
+	}
+	warmup := region.NewWarmup(localRegion.Router, warmRouter, nil, "wildcard", time.Hour)
+	go func() {
+		ticker := time.NewTicker(time.Second)
+		defer ticker.Stop()
+		for range ticker.C {
+			warmup.Tick()
+			if !warmup.Active() {
+				return
+			}
+		}
+	}()
 	r := localRegion.Router
 
 	addr := net.JoinHostPort("0.0.0.0", strconv.Itoa(*listenPort))
@@ -88,12 +110,7 @@ func main() {
 					}
 					switch cmd.Op {
 					case "get", "gets":
-						res := make(map[string][]byte, len(cmd.Keys))
-						for _, key := range cmd.Keys {
-							if value, ok := warmup.Get(key, c.RemoteAddr().String()); ok {
-								res[key] = value
-							}
-						}
+						res := warmup.MultiGet(cmd.Keys, c.RemoteAddr().String())
 						w.WriteValues(cmd, res)
 					case "set", "add", "replace", "append", "prepend":
 						var err error
@@ -135,8 +152,10 @@ func main() {
 						if err := r.Delete("wildcard", cmd.Key); err != nil {
 							deleteErr = err
 						}
-						if err := primaryRegion.Router.Delete("wildcard", cmd.Key); err != nil && deleteErr == nil {
-							deleteErr = err
+						if *role != "master" {
+							if err := primaryRegion.Router.Delete("wildcard", cmd.Key); err != nil && deleteErr == nil {
+								deleteErr = err
+							}
 						}
 						if deleteErr != nil {
 							w.WriteError("SERVER_ERROR " + deleteErr.Error())
@@ -144,9 +163,18 @@ func main() {
 							w.WriteDeleted(cmd)
 						}
 					case "stats":
+						poolName := "wildcard"
+						if cmd.Key != "" {
+							poolName = cmd.Key
+						}
 						stats := make(map[string]int64)
+						seen := make(map[*router.Router]bool)
 						for _, backend := range []*router.Router{r, primaryRegion.Router} {
-							values, err := backend.BackendStats("wildcard")
+							if seen[backend] {
+								continue
+							}
+							seen[backend] = true
+							values, err := backend.BackendStats(poolName)
 							if err != nil {
 								continue
 							}

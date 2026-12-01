@@ -7,7 +7,11 @@ CREATE TABLE users (
 CREATE OR REPLACE FUNCTION notify_cache_invalidation()
 RETURNS trigger AS $$
 BEGIN
-    PERFORM pg_notify('cache_invalidate', NEW.id::text);
+    IF TG_OP = 'DELETE' THEN
+        PERFORM pg_notify('cache_invalidate', OLD.id::text);
+    ELSE
+        PERFORM pg_notify('cache_invalidate', NEW.id::text);
+    END IF;
     RETURN NEW;
 END;
 $$ LANGUAGE plpgsql;

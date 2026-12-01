@@ -34,3 +34,7 @@ func (p *RegionalPool) Replicas(key string) []Server {
 func (p *RegionalPool) Primary(clientIP, key string) Server {
 	return p.primary.Pick(clientIP, key)
 }
+
+func (p *RegionalPool) Servers() []Server {
+	return append(append([]Server(nil), p.local.servers...), p.primary.servers...)
+}

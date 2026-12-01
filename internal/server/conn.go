@@ -80,6 +80,7 @@ func (h *Handler) handleBinary(conn net.Conn, r *bufio.Reader) {
 		switch header.Opcode {
 		case binary.OpGet:
 			item, hit, _ := h.st.Get(string(key))
+			h.stats.RecordGet(hit)
 			if hit {
 				response = item.Value
 				responseCAS = item.CAS
@@ -170,6 +171,7 @@ func (h *Handler) dispatch(cmd *text.Command, w *text.Writer) {
 		var leaseToken uint64
 		for _, k := range cmd.Keys {
 			it, ok, token := h.st.Get(k)
+			h.stats.RecordGet(ok)
 			if ok {
 				items = append(items, it)
 			} else if token == 0 {

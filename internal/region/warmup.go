@@ -67,6 +67,37 @@ func (w *Warmup) Get(key, clientIP string) ([]byte, bool) {
 	return nil, false
 }
 
+// MultiGet keeps the warmup fallback on the router's grouped request path.
+func (w *Warmup) MultiGet(keys []string, clientIP string) map[string][]byte {
+	values := make(map[string][]byte, len(keys))
+	if w.cold != nil {
+		if result, err := w.cold.MultiGet(w.poolName, keys, clientIP); err == nil {
+			for key, value := range result {
+				values[key] = value
+			}
+		}
+	}
+	w.mu.RLock()
+	active, warm := w.active, w.warm
+	w.mu.RUnlock()
+	if !active || warm == nil {
+		return values
+	}
+	missing := make([]string, 0, len(keys)-len(values))
+	for _, key := range keys {
+		if _, ok := values[key]; !ok {
+			missing = append(missing, key)
+		}
+	}
+	if result, err := warm.MultiGet(w.poolName, missing, clientIP); err == nil {
+		for key, value := range result {
+			values[key] = value
+			_ = w.Set(key, value)
+		}
+	}
+	return values
+}
+
 // Set writes to the cold cluster unless key is within the hold-off window of a recent delete.
 func (w *Warmup) Set(key string, value []byte) error {
 	if w.store != nil {

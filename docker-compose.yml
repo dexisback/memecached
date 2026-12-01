@@ -95,7 +95,7 @@ services:
   # NEW: Frontend Router
   mcrouter-frontend:
     build: .
-    command: ["./mcrouter", "-port", "11211", "-config", "/app/topology.json"]
+    command: ["./mcrouter", "-port", "11211", "-role", "frontend", "-config", "/app/topology.json"]
     ports: ["11211:11211"]
     depends_on:
       memcached-1:
@@ -103,6 +103,12 @@ services:
       memcached-2:
         condition: service_healthy
       memcached-3:
+        condition: service_healthy
+      memcached-4:
+        condition: service_healthy
+      memcached-5:
+        condition: service_healthy
+      memcached-6:
         condition: service_healthy
     healthcheck:
       test: ["CMD-SHELL", "nc -z 127.0.0.1 11211"]
@@ -114,7 +120,7 @@ services:
   # NEW: Master Router
   mcrouter-master:
     build: .
-    command: ["./mcrouter", "-port", "11220", "-config", "/app/topology.json"]
+    command: ["./mcrouter", "-port", "11220", "-role", "master", "-config", "/app/topology.json"]
     ports: ["11220:11220"]
     depends_on:
       memcached-4:

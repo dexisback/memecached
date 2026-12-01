@@ -32,6 +32,16 @@ type Region struct {
 }
 
 func NewRegion(name string, frontends []*Frontend, storage []*StorageCluster, windowSize int, reg *observability.Registry) *Region { // FIX: reg is now a pointer
+	return newRegion(name, frontends, storage, windowSize, reg, true)
+}
+
+// NewRegionNoWorkers builds a region for processes that own their replication
+// and warmup lifecycle at a higher level (for example, mcrouter).
+func NewRegionNoWorkers(name string, frontends []*Frontend, storage []*StorageCluster, windowSize int, reg *observability.Registry) *Region {
+	return newRegion(name, frontends, storage, windowSize, reg, false)
+}
+
+func newRegion(name string, frontends []*Frontend, storage []*StorageCluster, windowSize int, reg *observability.Registry, startWorkers bool) *Region {
 	var allServers []pool.Server
 	for _, f := range frontends {
 		allServers = append(allServers, f.Servers...)
@@ -48,18 +58,22 @@ func NewRegion(name string, frontends []*Frontend, storage []*StorageCluster, wi
 	sm := router.NewServerMap(pools)
 	r := router.NewRouter(sm, windowSize, reg)
 	master := crossregion.NewMasterRegion(r, nil, "wildcard")
-	go master.Run(context.Background())
+	if startWorkers {
+		go master.Run(context.Background())
+	}
 	warmup := NewWarmup(r, nil, nil, "wildcard", time.Hour)
-	go func() {
-		ticker := time.NewTicker(time.Second)
-		defer ticker.Stop()
-		for range ticker.C {
-			warmup.Tick()
-			if !warmup.Active() {
-				return
+	if startWorkers {
+		go func() {
+			ticker := time.NewTicker(time.Second)
+			defer ticker.Stop()
+			for range ticker.C {
+				warmup.Tick()
+				if !warmup.Active() {
+					return
+				}
 			}
-		}
-	}()
+		}()
+	}
 
 	return &Region{
 		Name:      name,
