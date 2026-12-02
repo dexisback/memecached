@@ -2,6 +2,8 @@
 
 `memecached` is a Go implementation of a Memcached-style distributed cache. It includes a text-protocol cache server, a consistent-hashing router, lease-based miss protection, eviction and expiry handling, PostgreSQL invalidation through `mcsqueal`, and Docker-based multi-node development.
 
+This is not a drop-in replacement for upstream memcached. [`diff.md`](diff.md) maps where the two implementations diverge — architecture, protocol coverage, storage engine, distribution, operations and observability — and records the runtime quirks found while testing this repo end to end.
+
 ## Components
 
 - `memcached` — cache node with the Memcached text protocol.
