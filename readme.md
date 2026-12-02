@@ -4,6 +4,10 @@
 
 This is not a drop-in replacement for upstream memcached. [`diff.md`](diff.md) maps where the two implementations diverge — architecture, protocol coverage, storage engine, distribution, operations and observability — and records the runtime quirks found while testing this repo end to end.
 
+
+<img width="552" height="766" alt="image" src="https://github.com/user-attachments/assets/130fe441-2167-4534-9fbc-f4925a343e19" />
+
+
 ## Components
 
 - `memcached` — cache node with the Memcached text protocol.
