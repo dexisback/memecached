@@ -131,26 +131,8 @@ func NewStore(maxMem int, stats *observability.Registry) *Store {
 // client is already fetching (client should WAIT).
 func (s *Store) Get(key string) (*Item, bool, uint64) {
 	now := time.Now().Unix()
-	// The reference is taken while the bucket lock is still held, so an
-	// eviction or delete can never free this item's chunk between the lookup
-	// and the pin.
-	it := s.ht.GetRef(key)
-
-	if it != nil && !it.Expired(now) {
-		// HIT
-		it.Touch(now)
-		c := slab.ClassForSize(it.Size())
-		if c != nil {
-			s.lrus[c.ID].Touch(it)
-		}
+	if it, ok := s.lookup(key, now); ok {
 		return it, true, 0
-	}
-
-	// MISS (or expired)
-	if it != nil {
-		// it existed but was expired, clean it up
-		s.Release(it)
-		s.Delete(key)
 	}
 
 	// Issue a lease
@@ -160,6 +142,38 @@ func (s *Store) Get(key string) (*Item, bool, uint64) {
 		return nil, false, 0
 	}
 	return nil, false, token
+}
+
+// Peek returns (item, hit) without issuing a lease. A batched get uses it: one
+// reply cannot carry a lease per missing key, so batch misses are reported the
+// way upstream memcached reports them, by leaving the key out of the reply.
+func (s *Store) Peek(key string) (*Item, bool) {
+	return s.lookup(key, time.Now().Unix())
+}
+
+// lookup pins a live item and stamps its LRU. The reference is taken while the
+// bucket lock is still held, so an eviction or delete can never free this item's
+// chunk between the lookup and the pin.
+func (s *Store) lookup(key string, now int64) (*Item, bool) {
+	it := s.ht.GetRef(key)
+
+	if it != nil && !it.Expired(now) {
+		// HIT
+		it.Touch(now)
+		c := slab.ClassForSize(it.Size())
+		if c != nil {
+			s.lrus[c.ID].Touch(it)
+		}
+		return it, true
+	}
+
+	// MISS (or expired)
+	if it != nil {
+		// it existed but was expired, clean it up
+		s.Release(it)
+		s.Delete(key)
+	}
+	return nil, false
 }
 
 // Release drops the caller's reference. The last reader of a deleted or

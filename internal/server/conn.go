@@ -167,6 +167,27 @@ func (h *Handler) dispatch(cmd *text.Command, w *text.Writer) {
 	switch cmd.Op {
 	case "get", "gets":
 		items := make([]*store.Item, 0, len(cmd.Keys))
+
+		// A batch has no way to carry a lease per missing key, so it reports
+		// misses the memcached way: the key is just left out of the reply.
+		// Leases stay on the single-key path, where the reply has room for
+		// the token.
+		if len(cmd.Keys) > 1 {
+			for _, k := range cmd.Keys {
+				it, ok := h.st.Peek(k)
+				h.stats.RecordGet(ok)
+				if ok {
+					items = append(items, it)
+				}
+			}
+			w.WriteValue(cmd, items)
+
+			for _, it := range items {
+				h.st.Release(it)
+			}
+			break
+		}
+
 		wait := false
 		var leaseToken uint64
 		for _, k := range cmd.Keys {
