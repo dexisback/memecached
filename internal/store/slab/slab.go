@@ -33,6 +33,7 @@ type Allocator struct {
 	classes  []*ClassAlloc
 	totalMem int
 	maxMem   int
+	evict    func(key string) // owner drops a key whose slab is being re-carved
 }
 
 func NewAllocator(maxMem int) *Allocator {
@@ -99,6 +100,26 @@ func (ca *ClassAlloc) carveLocked() []byte {
 
 }
 
+// SetEvictHook registers the callback invoked for items evicted while a slab
+// is reassigned: their chunks are reused, so the owner must drop the keys
+// before the memory is handed to another class.
+func (a *Allocator) SetEvictHook(fn func(key string)) {
+	a.mu.Lock()
+	a.evict = fn
+	a.mu.Unlock()
+}
+
+// owns reports whether chunk's memory still lives on one of this class's slabs.
+// Caller holds the allocator lock.
+func (ca *ClassAlloc) owns(chunk []byte) bool {
+	for _, s := range ca.slabs {
+		if chunkInSlab(chunk, s) {
+			return true
+		}
+	}
+	return false
+}
+
 // Free returns a chunk to its class's free list. The caller must know
 // which class the chunk came from; we infer it from chunk length.
 func (a *Allocator) Free(chunk []byte) {
@@ -121,6 +142,12 @@ func (a *Allocator) Free(chunk []byte) {
 	}
 	a.mu.Lock()
 	ca := a.classes[c.ID]
+	if !ca.owns(chunk) {
+		// The chunk's slab was reassigned to another class while a delete
+		// was in flight: its memory is no longer this class's to hand out.
+		a.mu.Unlock()
+		return
+	}
 	ca.free = append(ca.free, chunk[:size:size])
 	a.mu.Unlock()
 }

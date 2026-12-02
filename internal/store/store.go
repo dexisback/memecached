@@ -56,6 +56,7 @@ func NewStore(maxMem int, stats *observability.Registry) *Store {
 		stats:       stats,
 	}
 	s.ht.stats = stats
+	s.alloc.SetEvictHook(s.evictFromSlab)
 
 	s.tic = transient.New(s, time.Now().Unix())
 	s.leases = NewLeaseManager()
@@ -120,10 +121,10 @@ func (s *Store) Set(key string, val []byte, flags uint32, exptime int64, leaseTo
 			return ErrTooLarge
 		}
 
-		// 1. Try to steal a slab from another class (adaptive reassignment)
-		donorID := s.alloc.StealFrom(c.ID, s.lrus)
-		if donorID != 0 {
-			s.alloc.MoveSlab(donorID, c.ID)
+		// 1. Try to steal a slab from a class with colder items (adaptive
+		// reassignment). Its live items are evicted during the move.
+		donorID := s.alloc.StealFrom(c.ID, s.lrus, now)
+		if donorID != 0 && s.alloc.MoveSlab(donorID, c.ID, s.lrus) {
 			chunk = s.alloc.Alloc(len(val))
 		}
 
@@ -396,6 +397,22 @@ func (s *Store) deleteItem(key string, recordHoldOff bool) {
 	c := slab.ClassForSize(it.Size())
 	if c != nil {
 		s.lrus[c.ID].Remove(it)
+	}
+}
+
+// evictFromSlab drops an item the allocator is about to overwrite: the slab
+// is being re-carved for another class, so only the hashtable entry and the
+// accounting need cleanup.
+func (s *Store) evictFromSlab(key string) {
+	it := s.ht.Delete(key)
+	if it == nil {
+		return
+	}
+	if s.stats != nil {
+		st := s.stats.Get("global")
+		st.Items.Add(-1)
+		st.Bytes.Add(-int64(len(it.Value)))
+		st.Evictions.Add(1)
 	}
 }
 

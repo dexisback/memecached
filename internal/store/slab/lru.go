@@ -81,7 +81,6 @@ func (c *ClassLRU) Remove(item Evictable) {
 }
 func (c *ClassLRU) EvictOne() (Evictable, bool) {
 	c.mu.Lock()
-	defer c.mu.Unlock()
 
 	for el := c.l.Back(); el != nil; el = el.Prev() {
 		e := el.Value.(*evictEntry)
@@ -91,9 +90,14 @@ func (c *ClassLRU) EvictOne() (Evictable, bool) {
 		chunk := e.item.Chunk()
 		c.l.Remove(el)
 		delete(c.index, chunkPtr(chunk))
+		// Drop this lock before touching the allocator: slab reassignment
+		// takes the allocator lock first and then this class's lock.
+		c.mu.Unlock()
 		c.alloc.Free(chunk)
 		return e.item, true // <-- FIX: return the item
 	}
+
+	c.mu.Unlock()
 	return nil, false // <-- FIX: return nil, false
 }
 
