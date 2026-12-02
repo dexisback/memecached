@@ -59,6 +59,23 @@ func (ht *HashTable) Get(key string) *Item {
 	return it
 }
 
+// GetRef returns the item for key with a reference already taken. The pin
+// happens under the bucket lock, so an eviction or delete running at the same
+// time can see the reference and defer freeing the chunk until Get's caller
+// releases it. Returns nil when the key is absent.
+func (ht *HashTable) GetRef(key string) *Item {
+	ht.mu.RLock()
+	b := &ht.buckets[ht.bucketIndex(key)]
+	b.mu.RLock()
+	it := b.m[key]
+	if it != nil {
+		it.AddRef()
+	}
+	b.mu.RUnlock()
+	ht.mu.RUnlock()
+	return it
+}
+
 // Set inserts or replaces. Returns the previous item if any.
 func (ht *HashTable) Set(key string, it *Item) *Item {
 	ht.mu.RLock()

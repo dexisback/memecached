@@ -32,14 +32,12 @@ type ClassLRU struct {
 	mu    sync.Mutex
 	l     *list.List                // front = MRU, back = LRU
 	index map[uintptr]*list.Element // chunk ptr -> element
-	alloc *Allocator
 }
 
-func NewClassLRU(a *Allocator) *ClassLRU {
+func NewClassLRU() *ClassLRU {
 	return &ClassLRU{
 		l:     list.New(),
 		index: make(map[uintptr]*list.Element),
-		alloc: a,
 	}
 }
 
@@ -76,26 +74,26 @@ func (c *ClassLRU) Remove(item Evictable) {
 	}
 
 }
+
+// EvictOne unlinks the coldest unpinned item and returns it. The caller owns
+// the item's memory now: it must drop the key and free the chunk once no
+// reader holds a reference (Store.dropItem), because a reader may have pinned
+// the item after this check.
 func (c *ClassLRU) EvictOne() (Evictable, bool) {
 	c.mu.Lock()
+	defer c.mu.Unlock()
 
 	for el := c.l.Back(); el != nil; el = el.Prev() {
 		e := el.Value.(*evictEntry)
 		if e.item.RefCount() > 0 {
 			continue
 		}
-		chunk := e.item.Chunk()
 		c.l.Remove(el)
-		delete(c.index, chunkPtr(chunk))
-		// Drop this lock before touching the allocator: slab reassignment
-		// takes the allocator lock first and then this class's lock.
-		c.mu.Unlock()
-		c.alloc.Free(chunk)
-		return e.item, true // <-- FIX: return the item
+		delete(c.index, chunkPtr(e.item.Chunk()))
+		return e.item, true
 	}
 
-	c.mu.Unlock()
-	return nil, false // <-- FIX: return nil, false
+	return nil, false
 }
 
 // Len returns the number of itesm in this class's ka LRU:

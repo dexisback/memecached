@@ -30,16 +30,17 @@ func (w *Writer) WriteValue(cmd *Command, items []*store.Item) error {
 		buf = append(buf, ' ')
 		buf = strconv.AppendUint(buf, uint64(it.Flags), 10)
 		buf = append(buf, ' ')
-		buf = strconv.AppendInt(buf, int64(len(it.Value)), 10)
+		value := it.Value()
+		buf = strconv.AppendInt(buf, int64(len(value)), 10)
 
 		// For GETS, memecached adds the CAS token: VALUE <key> <flags> <bytes> <cas>
 		if cmd.Op == "gets" {
 			buf = append(buf, ' ')
-			buf = strconv.AppendUint(buf, it.CAS, 10)
+			buf = strconv.AppendUint(buf, it.CAS(), 10)
 		}
 
 		buf = append(buf, "\r\n"...)
-		buf = append(buf, it.Value...)
+		buf = append(buf, value...)
 		buf = append(buf, "\r\n"...)
 	}
 

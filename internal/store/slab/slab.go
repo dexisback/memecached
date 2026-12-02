@@ -33,7 +33,7 @@ type Allocator struct {
 	classes  []*ClassAlloc
 	totalMem int
 	maxMem   int
-	evict    func(key string) // owner drops a key whose slab is being re-carved
+	evict    func(items []Evictable) bool // owner releases keys whose slab is being re-carved
 }
 
 func NewAllocator(maxMem int) *Allocator {
@@ -102,8 +102,10 @@ func (ca *ClassAlloc) carveLocked() []byte {
 
 // SetEvictHook registers the callback invoked for items evicted while a slab
 // is reassigned: their chunks are reused, so the owner must drop the keys
-// before the memory is handed to another class.
-func (a *Allocator) SetEvictHook(fn func(key string)) {
+// before the memory is handed to another class. It reports whether every item
+// was actually released; a pinned item means the memory is still in use and
+// the move must be abandoned.
+func (a *Allocator) SetEvictHook(fn func(items []Evictable) bool) {
 	a.mu.Lock()
 	a.evict = fn
 	a.mu.Unlock()

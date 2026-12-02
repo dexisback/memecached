@@ -82,8 +82,8 @@ func (h *Handler) handleBinary(conn net.Conn, r *bufio.Reader) {
 			item, hit, _ := h.st.Get(string(key))
 			h.stats.RecordGet(hit)
 			if hit {
-				response = item.Value
-				responseCAS = item.CAS
+				response = item.Value()
+				responseCAS = item.CAS()
 				responseExtras = make([]byte, 4)
 				stdbinary.BigEndian.PutUint32(responseExtras, item.Flags)
 				h.st.Release(item)

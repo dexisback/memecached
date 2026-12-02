@@ -42,22 +42,56 @@ func (c *ClassLRU) avgAge(now int64) int64 {
 	return total / int64(n)
 }
 
-// itemsInSlab returns the unpinned items whose chunk lives on s, and whether
-// any item on that slab is pinned by an in-flight read.
-func (c *ClassLRU) itemsInSlab(s *slab) (live []Evictable, pinned bool) {
+// slabOf returns the slab holding chunk, or nil when the chunk was already
+// carved away (its item is being deleted).
+func slabOf(chunk []byte, slabs []*slab) *slab {
+	for _, s := range slabs {
+		if chunkInSlab(chunk, s) {
+			return s
+		}
+	}
+	return nil
+}
+
+// coldestSlab picks the slab a donor should give up: a slab holding nothing
+// live is handed over first, otherwise the slab holding the coldest (least
+// recently used) unpinned item. pinned reports that every slab still holds an
+// item a reader is copying, so nothing can be moved.
+func (c *ClassLRU) coldestSlab(slabs []*slab) (picked *slab, live []Evictable, pinned bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+
+	liveBySlab := make(map[*slab][]Evictable, len(slabs))
+	pinnedBySlab := make(map[*slab]bool, len(slabs))
 	for el := c.l.Back(); el != nil; el = el.Prev() {
 		item := el.Value.(*evictEntry).item
-		if !chunkInSlab(item.Chunk(), s) {
+		s := slabOf(item.Chunk(), slabs)
+		if s == nil {
 			continue
 		}
 		if item.RefCount() > 0 {
-			return nil, true
+			pinnedBySlab[s] = true
+			continue
 		}
-		live = append(live, item)
+		liveBySlab[s] = append(liveBySlab[s], item)
 	}
-	return live, false
+
+	// Free memory first: a slab with no live item costs the donor nothing.
+	for _, s := range slabs {
+		if !pinnedBySlab[s] && len(liveBySlab[s]) == 0 {
+			return s, nil, false
+		}
+	}
+	// Otherwise the slab holding the globally coldest unpinned item. The list
+	// runs MRU -> LRU, so the first item reached is the coldest one.
+	for el := c.l.Back(); el != nil; el = el.Prev() {
+		s := slabOf(el.Value.(*evictEntry).item.Chunk(), slabs)
+		if s == nil || pinnedBySlab[s] {
+			continue
+		}
+		return s, liveBySlab[s], false
+	}
+	return nil, nil, true
 }
 
 // forget drops items from the LRU without freeing their chunks: the slab they
@@ -77,6 +111,9 @@ func (c *ClassLRU) forget(items []Evictable) {
 // StealFrom decides whether `needID` (the class that wants memory) should steal a slab, and if so from which class
 // NOTE: memcache paper states that if the victim `needID` would evict is used atleast 20% more recently than the average LRU item in another class, steal the slab holding the oldest item in another class
 // TAKING THE SLAB WITHOUT EVICTING IT IS NOT ENOUGH. MoveSlab evicts the items that still live on it
+//
+// A class with no live items at all is always the best donor: its memory is
+// already idle, so nothing has to be compared against the paper's 20% rule.
 func (a *Allocator) StealFrom(needID int, lrus map[int]*ClassLRU, now int64) int {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -92,21 +129,29 @@ func (a *Allocator) StealFrom(needID int, lrus map[int]*ClassLRU, now int64) int
 	needAge := needLRU.victimAge(now)
 	needPressure := needAge < 0 // nothing to evict, so it needs a slab right now
 
-	donorID, donorAge := 0, int64(0)
+	donorID, donorAge, donorIdle := 0, int64(0), false
 	for id, lru := range lrus {
 		if id == needID {
 			continue
 		}
 		ca := a.classes[id]
-		if ca == nil || len(ca.slabs) == 0 {
+		if ca == nil || lru == nil || len(ca.slabs) == 0 {
 			continue
 		}
+
 		avg := lru.avgAge(now)
 		if avg < 0 {
-			avg = 0 // every item was deleted or expired: the coldest class
+			// Empty class: it keeps the slab for no reason.
+			if !donorIdle {
+				donorID, donorIdle = id, true
+			}
+			continue
+		}
+		if donorIdle {
+			continue // an idle donor always wins
 		}
 		// need's victim must be at least 20% more recently used than the
-		// donor class's average item, or the donor must be empty anyway.
+		// donor class's average item.
 		if !needPressure && float64(avg) <= float64(needAge)*1.2 {
 			continue
 		}
@@ -127,26 +172,24 @@ func (a *Allocator) MoveSlab(donorID, needID int, lrus map[int]*ClassLRU) bool {
 
 	donor, need := a.classes[donorID], a.classes[needID]
 	donorLRU := lrus[donorID]
-	if donor == nil || need == nil || donorLRU == nil || len(donor.slabs) == 0 {
+	if donor == nil || need == nil || donorLRU == nil || donorID == needID {
+		return false
+	}
+	if len(donor.slabs) == 0 {
 		return false
 	}
 
-	idx := -1
-	var live []Evictable
-	for i := len(donor.slabs) - 1; i >= 0; i-- {
-		items, pinned := donorLRU.itemsInSlab(donor.slabs[i])
-		if pinned {
-			continue
-		}
-		idx, live = i, items
-		break
+	s, live, pinned := donorLRU.coldestSlab(donor.slabs)
+	if s == nil || pinned {
+		return false
 	}
-	if idx < 0 {
+	// The owner unlinks the evicted keys first: readers may still be copying
+	// their values, and that memory cannot be re-carved until they let go.
+	if a.evict != nil && !a.evict(live) {
 		return false
 	}
 
-	s := donor.slabs[idx]
-	donor.slabs = append(donor.slabs[:idx], donor.slabs[idx+1:]...)
+	donor.slabs = removeSlab(donor.slabs, s)
 	filtered := donor.free[:0]
 	for _, chunk := range donor.free {
 		if !chunkInSlab(chunk, s) {
@@ -163,13 +206,18 @@ func (a *Allocator) MoveSlab(donorID, needID int, lrus map[int]*ClassLRU) bool {
 	}
 
 	donorLRU.forget(live)
-	for _, item := range live {
-		if a.evict != nil {
-			a.evict(item.Key())
-		}
-	}
 
 	need.slabs = append(need.slabs, s)
 	need.carveOff = 0
 	return true
+}
+
+// removeSlab drops s from the list, keeping the order of the rest.
+func removeSlab(slabs []*slab, s *slab) []*slab {
+	for i := range slabs {
+		if slabs[i] == s {
+			return append(slabs[:i], slabs[i+1:]...)
+		}
+	}
+	return slabs
 }
