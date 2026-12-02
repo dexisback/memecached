@@ -4,7 +4,9 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
+	"io"
 	"log"
 	"net"
 	"os"
@@ -124,6 +126,9 @@ func main() {
 				for {
 					cmd, err := text.Parse(rd)
 					if err != nil {
+						if !errors.Is(err, io.EOF) {
+							w.WriteError("ERROR")
+						}
 						return
 					}
 					switch cmd.Op {
@@ -144,7 +149,11 @@ func main() {
 						} else if cmd.Op == "set" {
 							err = master.SetWith(cmd.Key, cmd.Value, cmd.Flags, cmd.Exptime, cmd.LeaseToken)
 						} else {
-							err = r.Storage("wildcard", cmd.Op, cmd.Key, cmd.Value, cmd.Flags, cmd.Exptime, cmd.LeaseToken)
+							// The master region holds the authoritative copy, so add,
+							// replace, append and prepend must be checked there. A
+							// cold frontend replica would let add "succeed" on a key
+							// that already exists in the master region.
+							err = master.Storage(cmd.Op, cmd.Key, cmd.Value, cmd.Flags, cmd.Exptime, cmd.LeaseToken)
 						}
 						if err != nil {
 							w.WriteError("SERVER_ERROR " + err.Error())

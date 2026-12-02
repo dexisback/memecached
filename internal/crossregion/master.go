@@ -51,18 +51,26 @@ func (m *MasterRegion) Set(key string, value []byte) error {
 }
 
 func (m *MasterRegion) SetWith(key string, value []byte, flags uint32, exptime int64, leaseToken uint64) error {
-	return m.write(key, value, flags, exptime, leaseToken, -1)
+	return m.write("set", key, value, flags, exptime, leaseToken, -1)
 }
 
 // handles a write that was originated in a replica
 func (m *MasterRegion) SetFromReplica(key string, value []byte, originReplica int) error {
-	return m.write(key, value, 0, 0, 0, originReplica)
+	return m.write("set", key, value, 0, 0, 0, originReplica)
+}
+
+// Storage applies any storage command (add, replace, append, prepend) to the
+// master region's authoritative copy, then invalidates every other replica. A
+// replica's own copy is never authoritative, so checking add/replace against
+// it would let an existing key look absent after the replica was invalidated.
+func (m *MasterRegion) Storage(op, key string, value []byte, flags uint32, exptime int64, leaseToken uint64) error {
+	return m.write(op, key, value, flags, exptime, leaseToken, -1)
 }
 
 // write marks the key, replaces the master region's copy, then invalidates every
 // other replica. The marker only comes off once the last invalidation lands:
 // until then a replica holding the old value must not serve it.
-func (m *MasterRegion) write(key string, value []byte, flags uint32, exptime int64, leaseToken uint64, origin int) error {
+func (m *MasterRegion) write(op, key string, value []byte, flags uint32, exptime int64, leaseToken uint64, origin int) error {
 	targets := 0
 	for i := range m.buffers {
 		if i != origin {
@@ -77,7 +85,7 @@ func (m *MasterRegion) write(key string, value []byte, flags uint32, exptime int
 	}
 
 	//write to local cache:
-	if err := m.local.Storage(m.poolName, "set", key, value, flags, exptime, leaseToken); err != nil {
+	if err := m.local.Storage(m.poolName, op, key, value, flags, exptime, leaseToken); err != nil {
 		// Nothing was invalidated, so the marker must not outlive the failed
 		// write: otherwise replica reads would bypass their cache for this
 		// key forever.
