@@ -43,9 +43,18 @@ func main() {
 		routers = append(routers, router.NewRouter(sm, 16, reg))
 	}
 
-	monitor := observability.NewDeleteMonitor(1_000_000, func(key string) bool {
+	// The 1-in-1M monitor re-reads a sampled key right after invalidating it.
+	// A value still served by any router means the delete never reached every
+	// cache node, which is exactly the inconsistency mcsqueal exists to catch.
+	stillCached := func(key string) bool {
+		for _, r := range routers {
+			if _, err := r.Get(*poolName, key, ""); err == nil {
+				return true
+			}
+		}
 		return false
-	})
+	}
+	monitor := observability.NewDeleteMonitor(1_000_000, stillCached)
 
 	squealer := region.NewMcsqueal(routers, *poolName, *dbConnStr, monitor)
 
