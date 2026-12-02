@@ -17,13 +17,20 @@ const deleteHoldOff = 2 * time.Second
 
 var ErrHoldOff = errors.New("rejected: recent delete hold-off")
 
+// MarkerChecker reports whether a master-region write is still invalidating a
+// key, in which case a cold-cluster copy cannot be trusted.
+type MarkerChecker interface {
+	CheckMarker(key string) bool
+}
+
 type Warmup struct {
 	mu       sync.RWMutex
 	cold     *router.Router
 	warm     *router.Router
 	poolName string
 	store    *store.Store // Need store to check LastDeleted
-	active   bool         //true means its still in warmup phase
+	markers  MarkerChecker
+	active   bool //true means its still in warmup phase
 	deadline time.Time
 }
 
@@ -38,16 +45,39 @@ func NewWarmup(cold, warm *router.Router, store *store.Store, poolName string, d
 	}
 }
 
+// SetMarkers wires the cross-region markers. Reads in a replica region check
+// the marker before trusting a cold-cluster value.
+func (w *Warmup) SetMarkers(m MarkerChecker) {
+	w.mu.Lock()
+	w.markers = m
+	w.mu.Unlock()
+}
+
+func (w *Warmup) marked(key string) bool {
+	w.mu.RLock()
+	m := w.markers
+	w.mu.RUnlock()
+	return m != nil && m.CheckMarker(key)
+}
+
 // Get tries the cold cluster first, falls back to the warm cluster during active warmup
 // (populating cold unless blocked by the delete hold-off), and returns false if both miss.
 func (w *Warmup) Get(key, clientIP string) ([]byte, bool) {
 	// cold cluster
 	if w.cold != nil {
 		if val, err := w.cold.Get(w.poolName, key, clientIP); err == nil {
-			w.cold.RecordHit()
-			return val, true
+			if w.marked(key) {
+				// A master-region write has not invalidated this copy yet, so
+				// the hit is stale: drop it and read the authoritative copy.
+				_ = w.cold.Delete(w.poolName, key)
+				w.cold.RecordMiss()
+			} else {
+				w.cold.RecordHit()
+				return val, true
+			}
+		} else {
+			w.cold.RecordMiss()
 		}
-		w.cold.RecordMiss()
 	}
 
 	// try warm cluster
@@ -73,6 +103,9 @@ func (w *Warmup) MultiGet(keys []string, clientIP string) map[string][]byte {
 	if w.cold != nil {
 		if result, err := w.cold.MultiGet(w.poolName, keys, clientIP); err == nil {
 			for key, value := range result {
+				if w.marked(key) {
+					continue // waiting on invalidation; re-read from the master region
+				}
 				values[key] = value
 			}
 		}

@@ -74,6 +74,12 @@ func main() {
 		warmRouter = nil
 	}
 	warmup := region.NewWarmup(localRegion.Router, warmRouter, nil, "wildcard", time.Hour)
+	if *role != "master" {
+		// Replica-region reads must distrust a local hit while a master-region
+		// write is still invalidating it. The master region itself only reads
+		// its own authoritative copy, so it never checks markers.
+		warmup.SetMarkers(master.Markers())
+	}
 	go func() {
 		ticker := time.NewTicker(time.Second)
 		defer ticker.Stop()

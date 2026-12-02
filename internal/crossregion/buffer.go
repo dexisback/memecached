@@ -23,6 +23,7 @@ type DeleteBuffer struct {
 	items    *list.List
 	maxTries int
 	send     func(key string) error
+	onDrop   func(key string) // a key abandoned after maxTries
 	stop     chan struct{}
 	wake     chan struct{} //nudge the worker when new work (new york) arrives
 }
@@ -54,6 +55,15 @@ func (b *DeleteBuffer) Enqueue(key string) {
 	})
 	b.mu.Unlock()
 	b.nudge()
+}
+
+// SetOnDrop registers a callback for keys abandoned after maxTries. It keeps a
+// cross-region marker in place: the replica never confirmed the delete, so its
+// cached copy must stay distrusted.
+func (b *DeleteBuffer) SetOnDrop(fn func(key string)) {
+	b.mu.Lock()
+	b.onDrop = fn
+	b.mu.Unlock()
 }
 
 func (b *DeleteBuffer) nudge() {
@@ -110,6 +120,9 @@ func (b *DeleteBuffer) retryDue() {
 		p.tries++
 		if p.tries >= b.maxTries {
 			log.Printf("[deletebuffer] giving up on %q after %d tries", p.key, p.tries)
+			if b.onDrop != nil {
+				b.onDrop(p.key)
+			}
 			continue
 		}
 		backoff := time.Duration(1<<uint(p.tries)) * time.Second //exp backoff
