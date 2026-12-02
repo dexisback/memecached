@@ -22,6 +22,8 @@ import (
 	"github.com/dexisback/memecached/internal/router"
 )
 
+const gutterSweepInterval = 3 * time.Second
+
 type RegionTopology struct {
 	Name    string        `json:"name"`
 	Servers []pool.Server `json:"servers"`
@@ -91,6 +93,16 @@ func main() {
 		}
 	}()
 	r := localRegion.Router
+
+	// Gutter entries expire within seconds; sweep them so a burst of writes
+	// does not keep a copy of every key forever.
+	go func() {
+		ticker := time.NewTicker(gutterSweepInterval)
+		defer ticker.Stop()
+		for range ticker.C {
+			r.Gutter().Sweep()
+		}
+	}()
 
 	addr := net.JoinHostPort("0.0.0.0", strconv.Itoa(*listenPort))
 	listener, err := net.Listen("tcp", addr)

@@ -312,7 +312,7 @@ func (r *Router) Set(poolName, key string, value []byte) error {
 func (r *Router) Storage(poolName, op, key string, value []byte, flags uint32, exptime int64, leaseToken uint64) error {
 	payload := buildStorageRequest(op, key, value, flags, exptime, leaseToken)
 	stats := r.stats.Get(poolName)
-	return r.forEachReplica(poolName, key, func(srv pool.Server) error {
+	err := r.forEachReplica(poolName, key, func(srv pool.Server) error {
 		line, err := sendTCPCommand(srv, payload)
 		if err != nil {
 			return err
@@ -323,6 +323,13 @@ func (r *Router) Storage(poolName, op, key string, value []byte, flags uint32, e
 		stats.Sets.Add(1)
 		return nil
 	})
+	if err == nil && (op == "set" || op == "add" || op == "replace") {
+		// The gutter keeps the last full value this router wrote, so a read
+		// that fails on a backend can be answered without the database.
+		// append and prepend only carry the fragment, not the whole value.
+		r.gutter.Set(key, value)
+	}
+	return err
 }
 
 func (r *Router) Increment(poolName, key string, delta uint64, decrement bool) (uint64, error) {
@@ -366,7 +373,7 @@ func (r *Router) Touch(poolName, key string, exptime int64) error {
 
 func (r *Router) CAS(poolName, key string, value []byte, flags uint32, exptime int64, token uint64) error {
 	payload := buildCASRequest(key, value, flags, exptime, token)
-	return r.forEachReplica(poolName, key, func(srv pool.Server) error {
+	err := r.forEachReplica(poolName, key, func(srv pool.Server) error {
 		line, err := sendTCPCommand(srv, payload)
 		if err != nil {
 			return err
@@ -376,6 +383,10 @@ func (r *Router) CAS(poolName, key string, value []byte, flags uint32, exptime i
 		}
 		return nil
 	})
+	if err == nil {
+		r.gutter.Set(key, value)
+	}
+	return err
 }
 
 // Delete broadcasts a DELETE over TCP to all replicas responsible for the key.
