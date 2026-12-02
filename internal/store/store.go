@@ -40,6 +40,28 @@ func (s *Store) AllocStats() (assigned int, max int) {
 	return s.alloc.Stats()
 }
 
+// discardStats absorbs class counters when the store has no registry.
+var discardStats = &observability.Stats{}
+
+// classStats returns the per-class counters reported by "stats slabs".
+func (s *Store) classStats(c *slab.Class) *observability.Stats {
+	if c == nil || s.stats == nil {
+		return discardStats
+	}
+	return s.stats.Get("class:" + strconv.Itoa(c.ID))
+}
+
+// noteClass adds (delta=+1) or removes (delta=-1) an item from its slab
+// class's counters. The item's value must still be readable.
+func (s *Store) noteClass(it *Item, delta int64) {
+	if it == nil {
+		return
+	}
+	st := s.classStats(slab.ClassForSize(it.Size()))
+	st.Items.Add(delta)
+	st.Bytes.Add(delta * int64(len(it.Value)))
+}
+
 func NewStore(maxMem int, stats *observability.Registry) *Store {
 	alloc := slab.NewAllocator(maxMem)
 	lrus := make(map[int]*slab.ClassLRU)
@@ -135,6 +157,10 @@ func (s *Store) Set(key string, val []byte, flags uint32, exptime int64, leaseTo
 				return ErrOutOfMemory
 			}
 			s.ht.Delete(evicted.Key())
+			if it, ok := evicted.(*Item); ok {
+				s.noteClass(it, -1)
+			}
+			s.classStats(slab.ClassForSize(len(evicted.Chunk()))).Evictions.Add(1)
 			if s.stats != nil {
 				st := s.stats.Get("global")
 				st.Items.Add(-1)
@@ -197,6 +223,11 @@ func (s *Store) Set(key string, val []byte, flags uint32, exptime int64, leaseTo
 			st.Bytes.Add(int64(len(val)))
 		}
 	}
+	if prev != nil {
+		s.noteClass(prev, -1)
+	}
+	s.noteClass(it, 1)
+	s.classStats(slab.ClassForSize(it.Size())).Sets.Add(1)
 
 	return nil
 }
@@ -332,6 +363,7 @@ func (s *Store) mutateNumeric(key string, delta uint64, decrement bool) (uint64,
 func (s *Store) replaceValueLocked(it *Item, value []byte) error {
 	old := it.Value
 	oldLen := len(old)
+	oldClass := slab.ClassForSize(oldLen)
 	if len(value) <= cap(old) {
 		it.Value = old[:len(value)]
 		copy(it.Value, value)
@@ -354,6 +386,17 @@ func (s *Store) replaceValueLocked(it *Item, value []byte) error {
 	}
 	if s.stats != nil {
 		s.stats.Get("global").Bytes.Add(int64(len(value) - oldLen))
+	}
+	newClass := slab.ClassForSize(len(value))
+	switch {
+	case oldClass != nil && newClass != nil && oldClass.ID != newClass.ID:
+		// A resize can move an item into another slab class.
+		s.classStats(oldClass).Items.Add(-1)
+		s.classStats(oldClass).Bytes.Add(-int64(oldLen))
+		s.classStats(newClass).Items.Add(1)
+		s.classStats(newClass).Bytes.Add(int64(len(value)))
+	default:
+		s.classStats(newClass).Bytes.Add(int64(len(value) - oldLen))
 	}
 	return nil
 }
@@ -387,6 +430,8 @@ func (s *Store) deleteItem(key string, recordHoldOff bool) {
 	if it == nil {
 		return
 	}
+	s.noteClass(it, -1)
+	s.classStats(slab.ClassForSize(it.Size())).Deletes.Add(1)
 	if s.stats != nil {
 		st := s.stats.Get("global")
 		st.Deletes.Add(1)
@@ -408,6 +453,8 @@ func (s *Store) evictFromSlab(key string) {
 	if it == nil {
 		return
 	}
+	s.noteClass(it, -1)
+	s.classStats(slab.ClassForSize(it.Size())).Evictions.Add(1)
 	if s.stats != nil {
 		st := s.stats.Get("global")
 		st.Items.Add(-1)

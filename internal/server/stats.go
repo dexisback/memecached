@@ -1,7 +1,6 @@
 package server
 
 import (
-	"fmt"
 	"os"
 	"strconv"
 	"time"
@@ -59,6 +58,10 @@ func (h *StatsHandler) HandleStats(arg string, w Writer) {
 func (h *StatsHandler) writeGeneral(w Writer) {
 	assigned, max := h.st.AllocStats()
 
+	// The node keeps its counters under "global"; the per-class entries are
+	// reported separately by "stats slabs" and must not be summed here.
+	snap := h.reg.Get("global").Snapshot()
+
 	h.line(w, "pid", strconv.Itoa(os.Getpid()))
 	h.line(w, "uptime", strconv.FormatInt(int64(time.Since(h.started).Seconds()), 10))
 	h.line(w, "time", strconv.FormatInt(time.Now().Unix(), 10))
@@ -66,34 +69,29 @@ func (h *StatsHandler) writeGeneral(w Writer) {
 	h.line(w, "bytes", strconv.Itoa(assigned))
 	h.line(w, "limit_maxbytes", strconv.Itoa(max))
 
-	// Aggregate across all pools
-	totalHits, totalMisses := int64(0), int64(0)
-	for _, snap := range h.reg.Snapshot() {
-		totalHits += snap.Hits
-		totalMisses += snap.Misses
-	}
-	h.line(w, "cmd_get", strconv.FormatInt(totalHits+totalMisses, 10))
-	h.line(w, "cmd_set", strconv.FormatInt(h.reg.Get("global").Sets.Load(), 10))
-	h.line(w, "get_hits", strconv.FormatInt(totalHits, 10))
-	h.line(w, "get_misses", strconv.FormatInt(totalMisses, 10))
-
-	// Per-class item count
-	totalItems := int64(0)
-	for _, snap := range h.reg.Snapshot() {
-		totalItems += snap.Items
-	}
-	h.line(w, "curr_items", strconv.FormatInt(totalItems, 10))
+	h.line(w, "cmd_get", strconv.FormatInt(snap.Hits+snap.Misses, 10))
+	h.line(w, "cmd_set", strconv.FormatInt(snap.Sets, 10))
+	h.line(w, "get_hits", strconv.FormatInt(snap.Hits, 10))
+	h.line(w, "get_misses", strconv.FormatInt(snap.Misses, 10))
+	h.line(w, "evictions", strconv.FormatInt(snap.Evictions, 10))
+	h.line(w, "curr_items", strconv.FormatInt(snap.Items, 10))
 
 	_ = w.WriteError("END")
 }
 
+// writeSlabs reports only the slab classes that hold items, like the
+// original: empty classes would just be noise.
 func (h *StatsHandler) writeSlabs(w Writer) {
-	// One block per class
 	for _, c := range slab.Classes {
-		snap := h.reg.Get(fmt.Sprintf("class:%d", c.ID)).Snapshot()
-		h.line(w, fmt.Sprintf("STAT %d:chunk_size", c.ID), strconv.Itoa(c.ChunkSize))
-		h.line(w, fmt.Sprintf("STAT %d:total_items", c.ID), strconv.FormatInt(snap.Items, 10))
-		h.line(w, fmt.Sprintf("STAT %d:total_bytes", c.ID), strconv.FormatInt(snap.Bytes, 10))
+		snap := h.reg.Get("class:" + strconv.Itoa(c.ID)).Snapshot()
+		if snap.Items == 0 && snap.Bytes == 0 && snap.Evictions == 0 {
+			continue
+		}
+		prefix := strconv.Itoa(c.ID) + ":"
+		h.line(w, prefix+"chunk_size", strconv.Itoa(c.ChunkSize))
+		h.line(w, prefix+"total_items", strconv.FormatInt(snap.Items, 10))
+		h.line(w, prefix+"mem_requested", strconv.FormatInt(snap.Bytes, 10))
+		h.line(w, prefix+"evictions", strconv.FormatInt(snap.Evictions, 10))
 	}
 	_ = w.WriteError("END")
 }
