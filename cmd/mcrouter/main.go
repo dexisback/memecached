@@ -60,8 +60,8 @@ func main() {
 		primary = topology.Regions[1]
 	}
 	reg := observability.NewRegistry()
-	localRegion := region.NewRegionNoWorkers(frontend.Name, []*region.Frontend{{Name: frontend.Name, Servers: frontend.Servers}}, nil, *windowSize, reg)
-	primaryRegion := region.NewRegionNoWorkers(primary.Name, []*region.Frontend{{Name: primary.Name, Servers: primary.Servers}}, nil, *windowSize, reg)
+	localRegion := region.NewRegion(frontend.Name, []*region.Frontend{{Name: frontend.Name, Servers: frontend.Servers}}, nil, *windowSize, reg)
+	primaryRegion := region.NewRegion(primary.Name, []*region.Frontend{{Name: primary.Name, Servers: primary.Servers}}, nil, *windowSize, reg)
 	if *role == "master" {
 		localRegion = primaryRegion
 	}
