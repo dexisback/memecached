@@ -2,7 +2,6 @@ package router
 
 import (
 	"sync"
-	"time"
 )
 
 const (
@@ -102,6 +101,4 @@ func (w *SlidingWindow) Reset(initial int) {
 	w.limit = initial
 	w.successes = 0
 	w.failures = 0
-
-	_ = time.Now()
 }

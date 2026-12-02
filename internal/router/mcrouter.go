@@ -5,11 +5,9 @@ package router
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"strconv"
 	"strings"
@@ -202,106 +200,6 @@ func (r *Router) MultiGet(poolName string, keys []string, clientIP string) (map[
 
 	_ = dag.Run(context.Background())
 	return result, nil
-}
-
-func (r *Router) getFromServer(srv pool.Server, key string) (value []byte, err error) {
-	if srv.Addr == "" || (srv.UDPPort <= 0 && srv.TCPPort <= 0) {
-		return nil, ErrNoServer
-	}
-
-	r.acquire() //take a slot in the sliding window
-	defer func() { r.release(err == nil) }()
-
-	payload := buildGetRequest(key)
-
-	if srv.UDPPort > 0 {
-		addr := net.JoinHostPort(srv.Addr, strconv.Itoa(srv.UDPPort))
-		conn, err := net.DialTimeout("udp", addr, UDPTimeout)
-		if err != nil {
-			return nil, err
-		}
-		defer conn.Close()
-		conn.SetDeadline(time.Now().Add(UDPTimeout))
-
-		if _, err := conn.Write(payload); err != nil {
-			return nil, err
-		}
-
-		buf := make([]byte, maxUDPDatagram)
-		n, err := conn.Read(buf)
-		if err != nil {
-			return nil, err
-		}
-		return parseGetResponse(bufio.NewReader(bytes.NewReader(buf[:n])), key)
-	}
-
-	addr := net.JoinHostPort(srv.Addr, strconv.Itoa(srv.TCPPort))
-	conn, err := net.DialTimeout("tcp", addr, TCPTimeout)
-	if err != nil {
-		return nil, err
-	}
-	defer conn.Close()
-	conn.SetDeadline(time.Now().Add(TCPTimeout))
-
-	if _, err := conn.Write(payload); err != nil {
-		return nil, err
-	}
-	return parseGetResponse(bufio.NewReader(conn), key)
-}
-
-// parseGetResponse parses a memcached text GET response ("VALUE ...\r\n<bytes>\r\nEND\r\n" or "END\r\n").
-func parseGetResponse(br *bufio.Reader, expectedKey string) ([]byte, error) {
-	line, err := br.ReadString('\n')
-	if err != nil {
-		return nil, err
-	}
-	line = strings.TrimRight(line, "\r\n")
-
-	if line == "END" {
-		return nil, ErrCacheMiss
-	}
-	if line == "ERROR" || strings.HasPrefix(line, "CLIENT_ERROR") || strings.HasPrefix(line, "SERVER_ERROR") {
-		return nil, errors.New(line)
-	}
-	if !strings.HasPrefix(line, "VALUE ") {
-		return nil, fmt.Errorf("unexpected get response: %q", line)
-	}
-
-	fields := strings.Fields(line)
-	if len(fields) < 4 {
-		return nil, fmt.Errorf("malformed VALUE header: %q", line)
-	}
-	if fields[1] != expectedKey {
-		return nil, fmt.Errorf("unexpected key in response: got %q, want %q", fields[1], expectedKey)
-	}
-
-	size, err := strconv.Atoi(fields[3])
-	if err != nil || size < 0 {
-		return nil, fmt.Errorf("invalid value length in header: %q", line)
-	}
-
-	val := make([]byte, size)
-	if _, err := io.ReadFull(br, val); err != nil {
-		return nil, err
-	}
-
-	var trailer [2]byte
-	if _, err := io.ReadFull(br, trailer[:]); err != nil {
-		return nil, err
-	}
-	if trailer[0] != '\r' || trailer[1] != '\n' {
-		return nil, errors.New("malformed value trailer")
-	}
-
-	endLine, err := br.ReadString('\n')
-	if err != nil {
-		return nil, err
-	}
-	if strings.TrimRight(endLine, "\r\n") != "END" {
-		return nil, fmt.Errorf("expected END after value, got %q", strings.TrimRight(endLine, "\r\n"))
-	}
-
-	return val, nil
 }
 
 // Set routes a SET request over TCP to all replicas responsible for the key.

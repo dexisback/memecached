@@ -132,7 +132,16 @@ func main() {
 						w.WriteValues(cmd, res)
 					case "set", "add", "replace", "append", "prepend":
 						var err error
-						if cmd.Op == "set" {
+						if cmd.Op == "set" && *role != "master" {
+							// This region is the origin of the write, so its own stale
+							// copy is dropped synchronously instead of waiting on the
+							// delete buffer. Other replicas are still notified async.
+							if derr := r.Delete("wildcard", cmd.Key); derr != nil {
+								err = master.SetWith(cmd.Key, cmd.Value, cmd.Flags, cmd.Exptime, cmd.LeaseToken)
+							} else {
+								err = master.SetFromReplica(cmd.Key, cmd.Value, 0)
+							}
+						} else if cmd.Op == "set" {
 							err = master.SetWith(cmd.Key, cmd.Value, cmd.Flags, cmd.Exptime, cmd.LeaseToken)
 						} else {
 							err = r.Storage("wildcard", cmd.Op, cmd.Key, cmd.Value, cmd.Flags, cmd.Exptime, cmd.LeaseToken)
